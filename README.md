@@ -177,6 +177,7 @@ for the boot half to do anything.
 | `HERMES_NO_LOCAL_RUNTIME_BOOT=1` | disables both boot and healing for this process |
 | `HERMES_NO_LOCAL_RUNTIME_PRELOAD=1` | reserved (no preload code ships today) |
 | `HERMES_LOCAL_EJECT_NATIVE=0` | disables the `pre_api_request` leg only: hooks fire from the chip's Mount, never from a native/CLI/cron load |
+| `LOCAL_EJECT_STRATA_URL` | address of a Strata server to free in the same pass (default `http://127.0.0.1:8080`) |
 
 ## Routes
 
@@ -187,10 +188,36 @@ The dashboard half is mounted by the host at `/api/plugins/local-eject/`:
 | `GET  /state` | is a model resident, which one, engine health |
 | `POST /mount` | load the selected model |
 | `POST /eject` | unload it and free the VRAM |
-| `POST /gc` | reap orphaned engines (conservative: never the router `server.json` names, never anything younger than the grace window, and a listening non-sidecar orphan is reported, not killed) |
+| `POST /gc` | reap orphaned engines (conservative: never the router `server.json` names, never anything younger than the grace window, and a listening non-sidecar orphan is reported, not killed) and, when a Strata server answers on `LOCAL_EJECT_STRATA_URL`, unload its model too |
 
-Management routes of the router itself live at the **root** of its base URL, not under `/v1` — a
-detail that cost a 404 loop while writing this.
+### Strata is not a router child
+
+A Qwen4 served by Strata keeps its model in its own process, outside `server.json`, so no router
+call reaches it. Strata does expose `POST /v1/unload` and `GET /metrics`; `gc` calls the first when
+the second says a model is loaded, and reports the result under `strata` in the JSON. The same
+endpoint is the useful `before_load` hook when the two runtimes share one card:
+
+```json
+{"name": "eject-strata", "method": "POST",
+ "url": "http://127.0.0.1:8080/v1/unload", "json": {}, "timeout": 180}
+```
+
+Management routes of the router itself live at the **root** of its base URL, not under `/v1` —
+a detail that cost a 404 loop while writing this.
+
+## Mount also selects the model
+
+Picking a model in the chip is picking it for the chat, so the UI half re-points the native picker
+instead of making the user choose the same model twice. It sends the composer picker's own RPC —
+`config.set { key: 'model', value: '<model> --provider llamacpp' }` with the focused session id —
+which is session-scoped policy: the live chat hot-swaps (or queues the pick if it is mid-turn) and
+every surface repaints. It does **not** write `config.yaml`; upstream, a plain pick stopped
+rewriting the profile default (#90235), and Settings → Model stays the explicit "set as default"
+door. No live chat yet means nothing to re-point: the app snapshots the persisted pick at
+`session.create`.
+
+Silent on success (the chip and the picker both show the result), one toast if the mount landed but
+the pick did not.
 
 ## Caveats
 

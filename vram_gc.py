@@ -59,9 +59,15 @@ def main() -> int:
     print(f"router (server.json): pid {result.get('router_pid') or '—'}")
     print(f"VRAM antes: {result['vram_before_mb']} MiB\n")
 
+    strata = result.get("strata") or {}
+
     if result["dry_run"]:
         print(f"modelos a descargar: {_names(result.get('would_eject') or [])}")
         print(f"sidecar a detener:   {result.get('would_stop') or '(ninguno)'}")
+        if strata.get("reachable"):
+            print(f"strata ({strata.get('url')}): cargado={_names(strata.get('loaded') or [])}")
+        else:
+            print(f"strata ({strata.get('url')}): no responde")
         print("zombies a matar:")
         zombies = result.get("candidates") or []
         if not zombies:
@@ -73,6 +79,12 @@ def main() -> int:
 
     print(f"modelos descargados: {_names(result.get('ejected') or [])}")
     print(f"sidecar detenido:    {result.get('stopped') or '(ninguno)'}")
+    if strata.get("unloaded"):
+        print(f"strata descargado:   {strata.get('url')} ({_names(strata.get('unloaded_models') or [])})")
+    elif strata.get("reachable"):
+        print(f"strata:              sin modelo cargado ({strata.get('url')})")
+    else:
+        print(f"strata:              no responde ({strata.get('url')})")
     killed = result.get("killed") or []
     print(f"zombies matados:     {[k['pid'] for k in killed] or '(ninguno)'}")
     print(f"\nVRAM después: {result['vram_after_mb']} MiB")

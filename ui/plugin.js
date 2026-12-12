@@ -36,6 +36,8 @@ import {
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const PLUGIN_ID = 'local-eject'
+// The provider id the managed llama.cpp runtime registers its models under (hermes_cli/local_runtime).
+const LOCAL_PROVIDER = 'llamacpp'
 const STATE_KEY = [PLUGIN_ID, 'state']
 const LANG_KEY = 'lang'
 const LANGS = ['auto', 'en', 'es', 'ja', 'zh']
@@ -57,6 +59,7 @@ const MESSAGES = {
     'tip.down': 'engine is off — click to start it and mount the model',
     'toast.title': 'Local model',
     'toast.mountFailed': 'Could not mount a local model',
+    'toast.selectFailed': 'Mounted, but the model picker could not be switched — choose it there',
     'toast.engineDown': 'The local engine is not running — start it (Settings → Local models → Start) and retry',
     'status.loaded': 'loaded',
     'status.loading': 'loading…',
@@ -144,6 +147,7 @@ const MESSAGES = {
     'tip.down': 'motor apagado — click para arrancarlo y cargar el modelo',
     'toast.title': 'Modelo local',
     'toast.mountFailed': 'No se pudo cargar un modelo local',
+    'toast.selectFailed': 'Se montó, pero no se pudo cambiar el selector — elígelo ahí',
     'toast.engineDown': 'El motor local no está encendido — arráncalo (Settings → Local models → Start) y reintenta',
     'status.loaded': 'cargado',
     'status.loading': 'cargando…',
@@ -231,6 +235,7 @@ const MESSAGES = {
     'tip.down': 'エンジン停止中 — クリックで起動してモデルを読み込み',
     'toast.title': 'ローカルモデル',
     'toast.mountFailed': 'ローカルモデルを読み込めませんでした',
+    'toast.selectFailed': '読み込みは完了しましたが、モデル選択を切り替えられませんでした — 選択器で選んでください',
     'toast.engineDown': 'ローカルエンジンが停止しています — Settings → Local models → Start で起動して再試行してください',
     'status.loaded': '読込済み',
     'status.loading': '読込中…',
@@ -317,6 +322,7 @@ const MESSAGES = {
     'tip.down': '引擎已停止 — 点击启动并加载模型',
     'toast.title': '本地模型',
     'toast.mountFailed': '无法加载本地模型',
+    'toast.selectFailed': '已挂载，但无法切换模型选择器 — 请在选择器中选取',
     'toast.engineDown': '本地引擎未运行 — 请在 Settings → Local models → Start 启动后重试',
     'status.loaded': '已加载',
     'status.loading': '加载中…',
@@ -626,6 +632,33 @@ async function refreshModels(ctx) {
   }
 }
 
+async function selectInPicker(ctx, modelId) {
+  const t = makeT(ctx.i18n.t)
+  // No live chat: the app snapshots the persisted composer pick at session.create, so there is
+  // nothing to re-point yet. Optional calls keep this alive on an older host build whose plugin
+  // SDK lacks focusedSessionId.
+  const sid = host.state.focusedSessionId?.get?.() || host.state.activeSessionId?.get?.() || null
+
+  if (!sid || !modelId || host.state.model?.get?.() === modelId) {
+    return
+  }
+
+  // The composer picker's own wire (app/session/hooks/use-model-controls.ts): `<model> --provider
+  // <id>` on config.set targets the live session and repaints every surface. Upstream a plain pick
+  // is session-scoped policy and does NOT rewrite config.yaml (#90235), so neither do we.
+  try {
+    await host.request('config.set', {
+      key: 'model',
+      session_id: sid,
+      value: `${modelId} --provider ${LOCAL_PROVIDER}`
+    })
+  } catch (err) {
+    // The mount itself succeeded; only the picker stayed put. Say it once, quietly.
+    host.notify({ durationMs: 6000, kind: 'error', message: t('toast.selectFailed'), title: t('toast.title') })
+    console.warn(`local-eject: select model after mount failed: ${err?.message || err}`)
+  }
+}
+
 async function mountModel(ctx, modelId) {
   const t = makeT(ctx.i18n.t)
 
@@ -647,6 +680,10 @@ async function mountModel(ctx, modelId) {
         message: res?.error === 'engine_not_running' ? t('toast.engineDown') : t('toast.mountFailed'),
         title: t('toast.title')
       })
+    } else {
+      // Picking a model in the chip is picking it for the chat: leave the native picker where the
+      // user already is instead of making them choose the same model twice.
+      void selectInPicker(ctx, res?.mounted || modelId)
     }
   } catch (err) {
     host.notifyError(err)

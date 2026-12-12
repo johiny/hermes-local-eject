@@ -389,6 +389,71 @@ def _vram() -> dict[str, int] | None:
     return result
 
 
+# ── Strata (a second, non-router runtime) ────────────────────
+# Strata serves its own model from :8080 and keeps no entry in server.json, so the
+# router helpers above never see it. It does expose /v1/unload and /metrics, which is
+# all a "free the card" action needs. Override the address with LOCAL_EJECT_STRATA_URL.
+
+_STRATA_URL = (os.environ.get("LOCAL_EJECT_STRATA_URL") or "http://127.0.0.1:8080").rstrip("/")
+
+
+def _strata_call(path: str, payload: dict | None = None, timeout: float = 8) -> Any:
+    body = None if payload is None else json.dumps(payload).encode()
+    request = urllib.request.Request(
+        f"{_STRATA_URL}{path}",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST" if body is not None else "GET",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read().decode("utf-8", "replace")
+    return json.loads(raw) if raw.strip() else {}
+
+
+def strata_status() -> dict[str, Any]:
+    """What Strata says about itself, or `reachable: False`. Never raises."""
+    try:
+        engine = (_strata_call("/metrics", timeout=4) or {}).get("engine") or {}
+        models = _strata_call("/v1/models", timeout=4) or {}
+        loaded = [
+            str(item.get("id"))
+            for item in models.get("data") or []
+            if str((item.get("status") or {}).get("value")) == "loaded"
+        ]
+        return {
+            "reachable": True,
+            "url": _STRATA_URL,
+            "loaded": loaded,
+            "vram_free_mb": engine.get("vram_free_mib"),
+            "expert_cache_mb": engine.get("expert_cache_mib"),
+        }
+    except Exception as exc:  # noqa: BLE001 - a missing server is a normal state
+        return {"reachable": False, "url": _STRATA_URL, "error": str(exc)[:160]}
+
+
+def strata_unload(dry_run: bool = True) -> dict[str, Any]:
+    """Ask Strata to drop its model so a render can have the card.
+
+    `POST /v1/unload` waits for a running answer to finish (up to the timeout) and then
+    frees the VRAM; the next request reloads the model lazily.
+    """
+    info = strata_status()
+    info["dry_run"] = dry_run
+    info["unloaded"] = False
+    if not info["reachable"] or not info.get("loaded") or dry_run:
+        return info
+    try:
+        _strata_call("/v1/unload", {}, timeout=180)
+        info["unloaded_models"] = list(info.get("loaded") or [])
+        info["unloaded"] = True
+        info["loaded"] = []
+        logger.info("local-eject: gc unloaded Strata (%s)", _STRATA_URL)
+    except Exception as exc:  # noqa: BLE001
+        info["error"] = str(exc)[:160]
+        logger.warning("local-eject: gc could not unload Strata: %s", exc)
+    return info
+
+
 # ── zombie GC ────────────────────────────────────────────────
 #
 # Rules (deliberately conservative — this kills processes):
@@ -517,7 +582,12 @@ def gc(dry_run: bool = True, include_sidecar: bool = True) -> dict[str, Any]:
     models = _models() or {}
     resident = [mid for mid, status in models.items() if status in _RESIDENT]
     sidecar_pids = [
-        row["pid"] for row in _proc_rows() if include_sidecar and "--mmproj" in row["cmdline"]
+        row["pid"] for row in _proc_rows()
+        if include_sidecar and "--mmproj" in row["cmdline"]
+        # A router child carries --mmproj too when the preset declares a projector (a local VLM
+        # served by the managed runtime). It is a model, not the 4B sidecar: ejecting it belongs
+        # to the graceful unload path below, never to a hard kill.
+        and row["ppid"] != plan["router_pid"]
     ]
 
     result: dict[str, Any] = {
@@ -532,13 +602,18 @@ def gc(dry_run: bool = True, include_sidecar: bool = True) -> dict[str, Any]:
         "ejected": [],
         "stopped": [],
         "killed": [],
+        "strata": None,
         "vram_before_mb": (before or {}).get("used_mb"),
         "vram_after_mb": (before or {}).get("used_mb"),
     }
     if dry_run:
+        result["strata"] = strata_status()
         return result
 
     supervisor = _supervisor()
+
+    # 0. Strata, when it is the one holding the card (it is not a router child)
+    result["strata"] = strata_unload(dry_run=False)
 
     # 1. the vision sidecar (a 4B + mmproj child of the gateway: ~3 GB that a render needs)
     for pid in sidecar_pids:
@@ -578,7 +653,7 @@ def gc(dry_run: bool = True, include_sidecar: bool = True) -> dict[str, Any]:
         except Exception as exc:
             logger.warning("local-eject: gc could not kill %s: %s", zombie["pid"], exc)
 
-    if result["stopped"] or result["ejected"] or result["killed"]:
+    if result["stopped"] or result["ejected"] or result["killed"] or (result["strata"] or {}).get("unloaded"):
         time.sleep(2)
         with _vram_lock:
             _vram_cache = (0.0, None)
