@@ -189,6 +189,7 @@ The dashboard half is mounted by the host at `/api/plugins/local-eject/`:
 | `POST /mount` | load the selected model |
 | `POST /eject` | unload it and free the VRAM |
 | `POST /gc` | Preview or run cleanup using `clean`, `deep` or `zombies` |
+| `POST /presets/delete` | Remove one llama.cpp preset using its exact `model_id`, current scan `revision` and `confirm: true` |
 
 ### Tracking operations
 
@@ -203,6 +204,14 @@ The default Hermes root holds a lock file and the last eight operation results i
 processes. Other clients can still use the servers independently. Loading percentages
 are shown when llama.cpp supplies telemetry. Session selection follows a confirmed
 llama.cpp load only if the original chat is still focused.
+
+### Removing a preset
+
+Under Settings → Local models, use the trash button next to a llama.cpp
+preset and confirm its name. Eject loaded llama.cpp models first. This
+removes the shared INI entry even if the file is missing. GGUF files stay
+on disk and Hermes may regenerate presets when it rebuilds its catalog.
+Strata models are unaffected.
 
 ### VRAM cleanup
 

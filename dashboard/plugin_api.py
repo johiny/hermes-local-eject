@@ -240,19 +240,23 @@ def _presets_path() -> Path:
 def _presets() -> dict[str, dict[str, str]]:
     """`{model_id: {path, ctx}}` from the router presets, empty when unreadable."""
     import configparser
+    import hashlib
 
     path = _presets_path()
     if not path.is_file():
         return {}
     parser = configparser.ConfigParser(interpolation=None)
     try:
-        parser.read(path, encoding="utf-8")
+        raw = path.read_bytes()
+        parser.read_string(raw.decode("utf-8-sig"))
+        revision = hashlib.sha256(raw).hexdigest()
     except Exception:
         logger.debug("local-eject: presets.ini unreadable", exc_info=True)
         return {}
     presets: dict[str, dict[str, str]] = {}
     for section in parser.sections():
         presets[section] = {
+            "revision": revision,
             "path": (parser.get(section, "model", fallback="") or "").strip(),
             "ctx": (parser.get(section, "ctx-size", fallback="") or "").strip(),
         }
@@ -329,6 +333,7 @@ def discover(force: bool = False) -> dict[str, Any]:
             entries.append(
                 {
                     "ctx": meta.get("ctx") or "",
+                    "revision": meta.get("revision"),
                     "exists": exists,
                     "id": model_id,
                     "path": meta["path"],
@@ -769,6 +774,89 @@ def gc_route(body: dict | None = None):
 
 
 
+def _without_preset(raw, model_id):
+    """Keep unrelated sections, comments, decision records, BOM and line endings."""
+    import codecs
+    import configparser
+
+    text = raw.decode("utf-8-sig")
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read_string(text)
+    if model_id not in parser.sections() or model_id == "*":
+        raise ValueError("Preset not found")
+    parser.remove_section(model_id)
+    keep = []
+    skipping = False
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        header = parser.SECTCRE.match(stripped)
+        if header:
+            skipping = header["header"] == model_id
+        if stripped.startswith("# hermes-decision:"):
+            decision = json.loads(stripped.partition(":")[2])
+            if decision.get("model_id") == model_id:
+                continue
+        if not skipping or not stripped or stripped.startswith(("#", ";")):
+            keep.append(line)
+    result = "".join(keep)
+    check = configparser.ConfigParser(interpolation=None)
+    check.read_string(result)
+    if check != parser:
+        raise ValueError("Ambiguous preset file")
+    return (codecs.BOM_UTF8 if raw.startswith(codecs.BOM_UTF8) else b"") + result.encode("utf-8")
+
+
+@router.post("/presets/delete")
+def delete_preset(body: dict):
+    global _scan_cache
+    import hashlib
+    import tempfile
+
+    target = body.get("model_id")
+    if not isinstance(target, str) or not target or target == "*" or body.get("confirm") is not True:
+        return {"ok": False, "error": "Invalid preset confirmation"}
+    lock = _claim()
+    if lock is None:
+        return {"ok": False, "error": "Another model operation is running"}
+    try:
+        path = _presets_path()
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != body.get("revision"):
+            return {"ok": False, "error": "Presets changed. Refresh models and try again."}
+        updated = _without_preset(raw, target)
+        client, models = _client()
+        if models is None and _state():
+            return {"ok": False, "error": "Cannot verify llama.cpp status"}
+        if any(s not in ("unloaded", "stopped", "failed", "error") for s in (models or {}).values()):
+            return {"ok": False, "error": "Eject llama.cpp models before removing a preset"}
+        with _scan_lock:
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                pending = Path(tmp.name)
+            try:
+                pending.write_bytes(updated)
+                shutil.copymode(path, pending)
+                if path.read_bytes() != raw:
+                    return {"ok": False, "error": "Presets changed. Refresh models and try again."}
+                os.replace(pending, path)
+            finally:
+                pending.unlink(missing_ok=True)
+            _scan_cache = (0.0, None)
+        reload_pending = False
+        if client is not None:
+            try:
+                client.reload_presets()
+                reload_pending = target in client.models(timeout_s=5)
+            except Exception:
+                reload_pending = True
+        return {"ok": True, "reload_pending": reload_pending}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:200]}
+    finally:
+        lock.close()
+
+
+
+
 @router.post("/discover")
 def discover_route(body: dict | None = None) -> dict[str, Any]:
     """Force a rescan of presets.ini + the model folders (the Refresh button)."""
@@ -971,6 +1059,9 @@ class _HttpRouter:
 
     def load_model(self, model, timeout_s=900):
         _router_call("/models/load", {"model": model}, timeout_s, base=self.base)
+
+    def reload_presets(self):
+        _router_call("/models?reload=1", timeout=10, base=self.base)
 
     def unload_model(self, model):
         _router_call("/models/unload", {"model": model}, 120, base=self.base)
