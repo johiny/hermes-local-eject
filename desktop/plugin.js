@@ -1,8 +1,7 @@
 /**
  * local-eject — status-bar chip to eject the local llama.cpp model.
  *
- * - Chip in the right status-bar cluster: shows the loaded model and, on
- *   click, opens the picker. Ejection is an explicit menu action.
+ * - The status-bar chip offers direct eject on the left and the picker on the right.
  * - ⌘K commands: "Eject local model" and "Stop llama.cpp server".
  * - Default keybind: mod+alt+e (rebindable in Settings → Keybinds).
  * - Settings ▸ Plugins ▸ Local Eject: language picker (Auto / English /
@@ -58,7 +57,7 @@ const MESSAGES = {
     'tip.cleaning': 'freeing models, the vision sidecar and leftover processes…',
     'chip.switch': 'Switch',
     'menu.multiple': 'Eject one model first',
-    'tip.loaded': (model, vram) => `${model} loaded${vram ? ` · VRAM ${vram}` : ''} — Select a model to switch or eject`,
+    'tip.loaded': (model, vram) => `${model} loaded${vram ? ` · VRAM ${vram}` : ''} — Select another model`,
     'tip.idle': 'no model loaded — click to mount one into VRAM',
     'tip.down': 'engine is off — click to start it and mount the model',
     'toast.title': 'Local model',
@@ -150,7 +149,7 @@ const MESSAGES = {
     'tip.cleaning': 'liberando modelos, sidecar de visión y procesos huérfanos…',
     'chip.switch': 'Cambiar',
     'menu.multiple': 'Expulsa primero uno de los modelos',
-    'tip.loaded': (model, vram) => `${model} cargado${vram ? ` · VRAM ${vram}` : ''} — Elige otro modelo o expulsa el actual`,
+    'tip.loaded': (model, vram) => `${model} cargado${vram ? ` · VRAM ${vram}` : ''} — Elige otro modelo`,
     'tip.idle': 'sin modelo cargado — click para cargarlo en la VRAM',
     'tip.down': 'motor apagado — click para arrancarlo y cargar el modelo',
     'toast.title': 'Modelo local',
@@ -242,7 +241,7 @@ const MESSAGES = {
     'tip.cleaning': 'モデル・ビジョンサイドカー・残存プロセスを解放中…',
     'chip.switch': '切り替え',
     'menu.multiple': '先にモデルを一つ排出してください',
-    'tip.loaded': (model, vram) => `${model} 読み込み済み${vram ? ` · VRAM ${vram}` : ''} — モデルを切り替え、または排出`,
+    'tip.loaded': (model, vram) => `${model} 読み込み済み${vram ? ` · VRAM ${vram}` : ''} — モデルを切り替え`,
     'tip.idle': 'モデル未読み込み — クリックで VRAM に読み込み',
     'tip.down': 'エンジン停止中 — クリックで起動してモデルを読み込み',
     'toast.title': 'ローカルモデル',
@@ -333,7 +332,7 @@ const MESSAGES = {
     'tip.cleaning': '正在释放模型、视觉 sidecar 与遗留进程…',
     'chip.switch': '切换',
     'menu.multiple': '请先弹出一个模型',
-    'tip.loaded': (model, vram) => `${model} 已加载${vram ? ` · VRAM ${vram}` : ''} — 选择其他模型或弹出当前模型`,
+    'tip.loaded': (model, vram) => `${model} 已加载${vram ? ` · VRAM ${vram}` : ''} — 选择其他模型`,
     'tip.idle': '未加载模型 — 点击加载到 VRAM',
     'tip.down': '引擎已停止 — 点击启动并加载模型',
     'toast.title': '本地模型',
@@ -770,7 +769,8 @@ function EjectChip({ ctx }) {
   const idleLabel = ov.idleText?.trim() || t('chip.mount')
   const ejectLabel = ov.ejectText?.trim() || t('chip.eject')
   const multiple = resident.length > 1
-  const label = loaded ? (multiple ? resident.length : model) + ' · ' + t('chip.switch') : idleLabel
+  const split = resident.length === 1
+  const label = multiple ? resident.length + ' · ' + t('chip.switch') : loaded ? t('chip.switch') : idleLabel
   const StatusIcon = ICONS[loaded ? ov.loadedIcon : ov.idleIcon] || icons.ArrowUp
   const models = Object.entries(data.models || {})
   const scan = data.scan || {}
@@ -851,12 +851,13 @@ function EjectChip({ ctx }) {
   )
 
   const chipBody = [
-    jsx(StatusIcon, {
+    !split && jsx(StatusIcon, {
       'aria-hidden': true,
       className: cn('size-3 shrink-0', loaded ? 'text-emerald-500' : 'text-(--ui-text-quaternary)'),
       strokeWidth: 1.75
     }),
-    jsx('span', { className: 'truncate', children: label }),
+    split ? jsx('span', { className: 'min-w-0 truncate', children: model }) : null,
+    jsx('span', { className: 'shrink-0', children: split ? '· ' + label : label }),
     jsx(icons.ChevronDown, {
       'aria-hidden': true,
       className: 'size-2.5 shrink-0 opacity-50',
@@ -864,9 +865,14 @@ function EjectChip({ ctx }) {
     })
   ]
 
-  return jsxs(DropdownMenu, {
+  const picker = jsxs(DropdownMenu, {
     children: [
-      jsx(DropdownMenuTrigger, { className: cn(chipClass, 'data-[state=open]:text-(--ui-text-primary)'), children: chipBody }),
+      jsx(DropdownMenuTrigger, {
+        className: cn(chipClass, 'data-[state=open]:text-(--ui-text-primary)'),
+        title: tipLabel,
+        'aria-label': split ? t('chip.switch') + ' · ' + model : label,
+        children: chipBody
+      }),
       jsx(DropdownMenuContent, {
         align: 'end',
         className: 'w-72 p-0',
@@ -981,7 +987,7 @@ function EjectChip({ ctx }) {
                 )
               ]
             : []),
-          ...(loaded ? [
+          ...(multiple ? [
             jsx(DropdownMenuSeparator, {}, 'eject-sep'),
             ...currentModels(data).map(({ runtime, model_id }) => {
               const row = runtime === 'strata' ? strata.find(m => m.id === model_id) : null
@@ -1012,6 +1018,33 @@ function EjectChip({ ctx }) {
           )
         ]
       })
+    ]
+  })
+
+  if (!split) return picker
+
+  // Keep the button outside the menu trigger. Capture the displayed ID so a
+  // refresh between render and click cannot turn a single eject into eject-all.
+  const targetId = active?.id ?? data.resident[0]
+  const ejectTitle = ejectLabel + ' · ' + (active ? 'Strata' : 'llama.cpp') + ' · ' + targetId
+  return jsxs('div', {
+    role: 'group',
+    'aria-label': model,
+    className: 'inline-flex h-full min-w-0 items-center',
+    children: [
+      jsxs('button', {
+        type: 'button',
+        title: ejectTitle,
+        'aria-label': ejectTitle,
+        className: cn(chipClass, 'shrink-0'),
+        onClick: () => void ejectModel(ctx, active || null, targetId),
+        children: [
+          jsx(StatusIcon, { 'aria-hidden': true, className: 'size-3 shrink-0 text-emerald-500', strokeWidth: 1.75 }),
+          jsx('span', { children: ejectLabel })
+        ]
+      }),
+      jsx('span', { 'aria-hidden': true, className: 'h-3 shrink-0 border-l border-(--border)' }),
+      picker
     ]
   })
 }

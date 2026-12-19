@@ -1,6 +1,6 @@
 # Local Eject for Hermes Desktop
 
-Click the status-bar arrow to open the model picker. The check mark identifies the current model. Select another model to release the current one and load your choice, or choose Eject to free memory without switching. If multiple models are loaded, eject one first. Open **Local models**
+With one model loaded, click **Eject** on the left to release it immediately. Click **Switch** on the right to open the model picker. Selecting another model releases the current one before loading your choice. With multiple models loaded, use the menu to choose which one to eject first. Open **Local models**
 in the plugin settings to refresh the catalog. Strata entries with missing files remain visible
 with their load button disabled.
 

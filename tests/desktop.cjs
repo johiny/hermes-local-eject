@@ -35,6 +35,7 @@ async function test() {
     return finish()
   }}
   const menu=nodes(env.EjectChip({ctx}))
+  assert(!menu.some(n=>n?.type==='button'))
   const rows=menu.filter(n=>n?.type==='DropdownMenuItem' && nodes(n).includes('B'))
   assert.equal(rows.length,1)
   assert(rows[0].disabled)
@@ -61,8 +62,13 @@ async function test() {
   data.models.A='loaded'
   data.models.C='unloaded'
   const single=nodes(env.EjectChip({ctx}))
-  assert(single.some(n=>n?.type==='DropdownMenuTrigger'))
-  assert(single.includes('Eject · llama.cpp · A'))
+  const left=single.find(n=>n?.type==='button')
+  const right=single.find(n=>n?.type==='DropdownMenuTrigger')
+  assert(left && right && single.indexOf(left)<single.indexOf(right))
+  assert.equal(left['aria-label'],'Eject · llama.cpp · A')
+  assert.equal(right['aria-label'],'Switch · A')
+  assert(!right.onClick && !nodes(right).includes(left))
+  assert(!single.includes('Eject · llama.cpp · A'))
   const row=id=>single.find(n=>n?.type==='DropdownMenuItem' && nodes(n).includes(id))
   assert(row('A').disabled)
   const requests=[]
@@ -76,10 +82,25 @@ async function test() {
   assert.equal(requests[0][0],'/switch')
   assert.equal(requests[0][1].source.model_id,'A')
   assert.equal(requests[0][1].model_id,'C')
+  left.onClick()
+  await new Promise(setImmediate)
+  assert.equal(requests.length,2)
+  assert.equal(requests[1][0],'/eject')
+  assert.equal(requests[1][1].model_id,'A')
   data.strata=[{id:'S',name:'S',status:'loaded',exists:true}]
   const both=nodes(env.EjectChip({ctx}))
   assert(both.includes('Eject · llama.cpp · A'))
   assert(both.includes('Eject · Strata · S'))
-  console.log('PASS: progress, unconfigured GGUF, failed load, chat switch, picker, dual residency, switch menu')
+  assert(!both.some(n=>n?.type==='button'))
+  data.resident=[]
+  data.models.A='unloaded'
+  const strata=nodes(env.EjectChip({ctx}))
+  strata.find(n=>n?.type==='button').onClick()
+  await new Promise(setImmediate)
+  assert.equal(requests.length,3)
+  assert.equal(requests[2][0],'/eject')
+  assert.equal(requests[2][1].runtime,'strata')
+  assert.equal(requests[2][1].model_id,'S')
+  console.log('PASS: progress, unconfigured GGUF, failed load, chat switch, picker, dual residency, switch menu, direct eject for both engines')
 }
 test().catch(e=>{console.error(e);process.exitCode=1})
