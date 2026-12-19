@@ -234,7 +234,7 @@ def _presets_path() -> Path:
 
         return state_path().parent / "presets.ini"
     except Exception:
-        return Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "runtimes" / "llamacpp" / "presets.ini"
+        return _runtime_root / "runtimes" / "llamacpp" / "presets.ini"
 
 
 def _presets() -> dict[str, dict[str, str]]:
@@ -266,7 +266,7 @@ def _presets() -> dict[str, dict[str, str]]:
 def _model_dirs() -> list[Path]:
     """Folders worth scanning: wherever the presets point, plus `hermes/models`."""
     candidates = [Path(meta["path"]).parent for meta in _presets().values() if meta["path"]]
-    candidates.append(Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "models")
+    candidates.append(_runtime_root / "models")
     seen: set[str] = set()
     out: list[Path] = []
     for folder in candidates:
@@ -495,21 +495,20 @@ def _strata_live():
 _strata_lock = threading.Lock()
 
 
-def _owner_path():
-    # Hermes runs secondary profiles in separate hosts. Share the runtime
-    # receipt only with profiles linked to this exact same plugin file.
-    api = Path(__file__).resolve()
-    if api.parents[4].name == "profiles":
-        primary = api.parents[5] / "plugins" / "local-eject" / "dashboard" / api.name
-        try:
-            if api.samefile(primary):
-                api = primary
-        except OSError:
-            pass
-    return api.parent / "__pycache__" / "strata-owner.json"
+def _runtime_home():
+    # This identifies a machine-local runtime, independent of the active chat.
+    # Keep it outside the package so reinstalls and updates preserve ownership.
+    try:
+        from hermes_constants import get_default_hermes_root
+        home = get_default_hermes_root()
+    except ImportError:
+        home = (Path(os.environ["LOCALAPPDATA"]) / "hermes"
+                if os.name == "nt" and os.getenv("LOCALAPPDATA") else Path.home() / ".hermes")
+    return home
 
 
-_owner_file = _owner_path()
+_runtime_root = _runtime_home()
+_owner_file = _runtime_root / "local-eject" / "strata-owner.json"
 
 
 def _plan_strata(model):
@@ -540,7 +539,14 @@ def _start_strata(model, plan=None):
     owner = {k: run[k] for k in ("profile", "owner_id", "instance_id")}
     owner["model"] = model
     _owner_file.parent.mkdir(exist_ok=True)
-    _owner_file.write_text(json.dumps(owner), encoding="utf-8")
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", dir=_owner_file.parent, encoding="utf-8",
+                                     delete=False) as tmp:
+        json.dump(owner, tmp)
+    try:
+        os.replace(tmp.name, _owner_file)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def _strata_action(body, eject=False, *, plan=None, require_stop=False):
@@ -864,7 +870,7 @@ def state() -> dict[str, Any]:
     live = _strata_live()
     catalog = {m["id"]: m for m in scan["strata"]}
     for mid in live:
-        catalog.setdefault(mid, dict(id=mid, name=mid, exists=True))
+        catalog.setdefault(mid, dict(id=mid, name=mid, exists=True, runtime="strata"))
         result["models"].pop(mid, None)
     result["resident"] = [m for m in result["resident"] if m not in live]
     result["strata"] = [dict(m, status=live.get(mid, "unloaded")) for mid, m in catalog.items()]

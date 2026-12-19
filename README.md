@@ -1,16 +1,55 @@
-# local-eject
+# Local Eject for Hermes Desktop
 
-A Hermes Agent plugin in two halves that do the same job from opposite ends:
+With one model loaded, click **Eject** to release it immediately or **Switch** to open the picker.
+Under **Settings → Plugins → Local Eject → Eject button position**, choose **Left** (default)
+or **Right**. The other button moves automatically.
 
-1. **Eject** — a status-bar chip that unloads the model the managed llama.cpp runtime is holding, so
-   the VRAM goes back to ComfyUI (or anything else) without restarting Hermes.
-2. **Boot and self-healing** — the llama.cpp router is started when a long-lived host boots, and
-   respawned when the process that owned it dies.
+Search by model name, runtime or quantization. Use ↑ and ↓ to highlight an available
+model, Enter to select it, and Escape to close the menu. The refresh button scans the catalog
+again. Strata entries with missing files stay visible and disabled. Selecting another model
+releases the current one before loading your choice. If several models are loaded, use the
+menu to choose which to eject first.
 
-Both live here because they manage the same lifecycle: one frees the memory, the other keeps the
-engine that serves it reachable.
+![Open Switch, search for Gemma, switch from Strata to llama.cpp and eject the loaded model](docs/local-eject-picker.gif)
 
-## Why the second half exists
+*The demo uses the plugin's picker with a sample catalog and simulated model operations.*
+
+## Install and share across chats
+
+Install the package from **Capabilities → Plugins** in the default profile. For a GitHub install
+use `johiny/hermes-local-eject` and select a revision containing `desktop/plugin.js`.
+Enable the package in Hermes and accept the prompts for the profiles where you want it active.
+Hermes Desktop installs the interface automatically. Restart Desktop and the gateway if upgrading
+from a previous build.
+
+The default profile provides the dashboard backend for local profiles that inherit it. Each
+profile can override this with its own installation. If Hermes offers **Install here**, use it
+to add the agent component in that profile. Enable agent hooks separately where required.
+The plugin leaves other profiles and their permission settings untouched.
+
+**Upgrading from the standalone UI**  Back up your previous installation first. If Desktop
+reports a conflict, remove the old standalone Local Eject entry through the plugin manager
+before installing the combined package. Update any profile with an older private copy too.
+
+## Strata
+
+Install Strata separately. Check `strata models list --json` for registered models.
+Mount starts a local runtime on the configured loopback endpoint (default `127.0.0.1:8080`).
+The first start can create a persistent `hermes-*` Strata profile. A new chat on the same
+machine reads live status from Strata. Eject stops a matching plugin-owned instance after
+checking its identifiers. For a separately started server it requests model unloading only.
+The Strata action leaves the chat provider unchanged. Lifecycle hooks below apply to llama.cpp.
+
+## What runs on your computer
+
+The plugin reads local model paths, queries GPU memory, polls local endpoints and can start
+or stop model servers. Clean VRAM unloads local models. Advanced modes can also stop
+registered helpers after confirmation. The optional ComfyUI example starts disabled on new installs.
+When enabled, HTTP hooks send configured requests to URLs of your choice. Each profile
+keeps its own hook settings. The Strata runtime receipt lives under the default Hermes
+root at `local-eject/strata-owner.json`. It survives updates and contains runtime IDs.
+
+## llama.cpp runtime
 
 The runtime's native boot lives in `web_server_app.app_lifespan`, and the gateway mounts that
 dashboard "on first use". It works — with one hole: the router is a **child of whichever process
@@ -31,20 +70,13 @@ Measured on a 24 GB RTX 3090: killing the owning host (`taskkill /T /F`) while a
 host was up → `router is not answering; spawning it from this host` at +41 s, `router spawned` and
 `recovered` at +43 s, and `server.json.owner_pid` moved to the surviving host.
 
-## What it deliberately does NOT do
-
-**It never loads a model.** Residency is v2 upstream: nothing loads until demand — a message in a
-profile whose model is local, or an explicit Mount. An empty router costs a couple of gigabytes of
-CUDA context, not 20 GB of weights. (An `on_session_start` preload was prototyped and removed: the
-user decides when VRAM is spent.)
-
 ## Lifecycle hooks — hand the GPU over
 
 24 GB cannot hold an image model and a video model at once, so the side that wants the card has to
 tell the other side to let go. Hooks are the switchboard: **user-defined HTTP calls** fired around a
 model load. Nothing is hard-coded to ComfyUI — every call comes from a file you edit.
 
-Config lives at `%LOCALAPPDATA%\hermes\local-eject\hooks.json` (Linux/macOS:
+For the default profile, config lives at `%LOCALAPPDATA%\hermes\local-eject\hooks.json` (Linux/macOS:
 `~/.hermes/local-eject/hooks.json`). It is created with the default example the first time the plugin
 runs. Override the path with `HERMES_LOCAL_EJECT_HOOKS=/abs/path/hooks.json`.
 
@@ -56,7 +88,7 @@ runs. Override the path with `HERMES_LOCAL_EJECT_HOOKS=/abs/path/hooks.json`.
     "before_load": [
       {
         "name": "free-comfyui-vram",
-        "enabled": true,
+        "enabled": false,
         "method": "POST",
         "url": "http://127.0.0.1:8188/free",
         "json": {"unload_models": true, "free_memory": true},
@@ -135,40 +167,12 @@ Two honest details:
   installing this version, it renders "the hooks backend is not loaded yet" instead of an empty
   list — an empty list would read as "my hooks are gone".
 
-Install the UI half by copying `ui/plugin.js` to
-`%LOCALAPPDATA%\hermes\desktop-plugins\local-eject\plugin.js` (the app hot-reloads it within ~5 s;
-the repo copy is the source of truth, so keep them in sync).
-
-> **Do not put it back under `desktop/`.** The desktop app treats `<package>/desktop/plugin.js` as
-> the UI half of a *unified package* and stamps `.hermes-package.json` next to the copy, which puts
-> the Python half in "installed-but-inert until allowlisted" posture — the chip and the settings page
-> vanish with no error in the logs. `ui/` is just a folder the app never looks for, so the plugin
-> stays standalone: agent half in `plugins/`, UI half in `desktop-plugins/`.
-
 > Heads-up: `POST /free` with `unload_models` frees ComfyUI's models. If you render **while** chatting
 > with a local model, that is exactly the hand-off you want; if ComfyUI is mid-job, it is not. Disable
 > the hook (`"enabled": false`) or move it to `after_load` if you would rather the chat model wait.
 
 YAML is accepted too (same schema, `events:` at the top) **only when the host interpreter has PyYAML** —
 the desktop ships one that does not, which is why JSON is the primary format.
-
-## Install
-
-```bash
-git clone https://github.com/johiny/hermes-local-eject.git \
-  ~/.hermes/plugins/local-eject      # %LOCALAPPDATA%\hermes\plugins\local-eject on Windows
-```
-
-Then allow it in `~/.hermes/config.yaml`:
-
-```yaml
-plugins:
-  enabled:
-    - local-eject
-```
-
-Restart the gateway. Nothing else to configure: `local_runtime.enabled` must be `true` (the default)
-for the boot half to do anything.
 
 ## Environment switches
 
@@ -189,6 +193,29 @@ The dashboard half is mounted by the host at `/api/plugins/local-eject/`:
 | `POST /mount` | load the selected model |
 | `POST /eject` | unload it and free the VRAM |
 | `POST /gc` | Preview or run cleanup using `clean`, `deep` or `zombies` |
+| `POST /presets/delete` | Remove one llama.cpp preset using its exact `model_id`, current scan `revision` and `confirm: true` |
+
+### Tracking operations
+
+Use POST `/switch` with `runtime`, `model_id`, and a `source` containing its own runtime and model ID. The operation validates the destination, checks that the selected source is still the only loaded model, then confirms ejection before loading. A failed load can leave the previous model unloaded. Send an explicit model ID with Mount. A model missing from the router will fail without
+loading a substitute. With `"background": true`, Mount, Eject and Clean VRAM return
+a pending ID. Poll `GET /operation?job_id=<id>` until `pending` is false. Check `ok`,
+`error` and, for partial ejections, `ejected` and `failed`. With no background flag,
+the response waits for completion. Desktop uses background requests.
+
+The default Hermes root holds a lock file and the last eight operation results in
+`local-eject/operations.json`. The lock coordinates Local Eject actions across profile
+processes. Other clients can still use the servers independently. Loading percentages
+are shown when llama.cpp supplies telemetry. Session selection follows a confirmed
+llama.cpp load only if the original chat is still focused.
+
+### Removing a preset
+
+Under Settings → Local models, use the trash button next to a llama.cpp
+preset and confirm its name. Eject loaded llama.cpp models first. This
+removes the shared INI entry even if the file is missing. GGUF files stay
+on disk and Hermes may regenerate presets when it rebuilds its catalog.
+Strata models are unaffected.
 
 ### VRAM cleanup
 
@@ -241,7 +268,7 @@ on `LOCAL_EJECT_STRATA_URL`. The unload endpoint can also serve as a
 Management routes of the router itself live at the **root** of its base URL, not under `/v1` —
 a detail that cost a 404 loop while writing this.
 
-## Mount also selects the model
+## llama.cpp Mount also selects the model
 
 Picking a model in the chip is picking it for the chat, so the UI half re-points the native picker
 instead of making the user choose the same model twice. It sends the composer picker's own RPC —
