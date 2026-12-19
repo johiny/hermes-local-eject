@@ -1,8 +1,14 @@
 # Local Eject for Hermes Desktop
 
-With one model loaded, click **Eject** on the left to release it immediately. Click **Switch** on the right to open the model picker. Selecting another model releases the current one before loading your choice. With multiple models loaded, use the menu to choose which one to eject first. Open **Local models**
-in the plugin settings to refresh the catalog. Strata entries with missing files remain visible
-with their load button disabled.
+With one model loaded, click **Eject** to release it immediately or **Switch** to open the picker.
+Under **Settings → Plugins → Local Eject → Eject button position**, choose **Left** (default)
+or **Right**. The other button moves automatically.
+
+Search by model name, runtime or quantization. Use ↑ and ↓ to highlight an available
+model, Enter to select it, and Escape to close the menu. The refresh button scans the catalog
+again. Strata entries with missing files stay visible and disabled. Selecting another model
+releases the current one before loading your choice. If several models are loaded, use the
+menu to choose which to eject first.
 
 ## Install and share across chats
 

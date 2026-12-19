@@ -32,6 +32,7 @@ import {
   useQuery,
   useValue
 } from '@hermes/plugin-sdk'
+import { useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const PLUGIN_ID = 'local-eject'
@@ -55,6 +56,12 @@ const MESSAGES = {
     'tip.loading': 'loading the model into VRAM…',
     'tip.unloading': 'freeing the model from VRAM…',
     'tip.cleaning': 'freeing models, the vision sidecar and leftover processes…',
+    'settings.ejectSide': 'Eject button position',
+    'settings.left': 'Left',
+    'settings.right': 'Right',
+    'menu.search': 'Search local models…',
+    'menu.noResults': 'No matching models',
+    'menu.clear': 'Clear search',
     'chip.switch': 'Switch',
     'menu.multiple': 'Eject one model first',
     'tip.loaded': (model, vram) => `${model} loaded${vram ? ` · VRAM ${vram}` : ''} — Select another model`,
@@ -147,6 +154,12 @@ const MESSAGES = {
     'tip.loading': 'cargando el modelo a la VRAM…',
     'tip.unloading': 'liberando el modelo de la VRAM…',
     'tip.cleaning': 'liberando modelos, sidecar de visión y procesos huérfanos…',
+    'settings.ejectSide': 'Posición del botón Expulsar',
+    'settings.left': 'Izquierda',
+    'settings.right': 'Derecha',
+    'menu.search': 'Buscar modelos locales…',
+    'menu.noResults': 'Sin coincidencias',
+    'menu.clear': 'Borrar búsqueda',
     'chip.switch': 'Cambiar',
     'menu.multiple': 'Expulsa primero uno de los modelos',
     'tip.loaded': (model, vram) => `${model} cargado${vram ? ` · VRAM ${vram}` : ''} — Elige otro modelo`,
@@ -239,6 +252,12 @@ const MESSAGES = {
     'tip.loading': 'モデルを VRAM に読み込み中…',
     'tip.unloading': 'モデルを VRAM から解放中…',
     'tip.cleaning': 'モデル・ビジョンサイドカー・残存プロセスを解放中…',
+    'settings.ejectSide': '排出ボタンの位置',
+    'settings.left': '左',
+    'settings.right': '右',
+    'menu.search': 'ローカルモデルを検索…',
+    'menu.noResults': '該当するモデルはありません',
+    'menu.clear': '検索をクリア',
     'chip.switch': '切り替え',
     'menu.multiple': '先にモデルを一つ排出してください',
     'tip.loaded': (model, vram) => `${model} 読み込み済み${vram ? ` · VRAM ${vram}` : ''} — モデルを切り替え`,
@@ -330,6 +349,12 @@ const MESSAGES = {
     'tip.loading': '正在将模型加载到显存…',
     'tip.unloading': '正在从显存中释放模型…',
     'tip.cleaning': '正在释放模型、视觉 sidecar 与遗留进程…',
+    'settings.ejectSide': '弹出按钮位置',
+    'settings.left': '左侧',
+    'settings.right': '右侧',
+    'menu.search': '搜索本地模型…',
+    'menu.noResults': '没有匹配的模型',
+    'menu.clear': '清空搜索',
     'chip.switch': '切换',
     'menu.multiple': '请先弹出一个模型',
     'tip.loaded': (model, vram) => `${model} 已加载${vram ? ` · VRAM ${vram}` : ''} — 选择其他模型`,
@@ -464,7 +489,7 @@ const ICONS = {
 
 const ICON_KEYS = Object.keys(ICONS)
 const OVR_KEY = 'overrides'
-const OVERRIDE_DEFAULTS = { ejectText: '', idleIcon: 'arrow-up', idleText: '', loadedIcon: 'arrow-down' }
+const OVERRIDE_DEFAULTS = { ejectSide: 'left', ejectText: '', idleIcon: 'arrow-up', idleText: '', loadedIcon: 'arrow-down' }
 
 /** Empty string = "use the localized default"; icons fall back to arrow-up/arrow-down. */
 const $overrides = atom({ ...OVERRIDE_DEFAULTS })
@@ -737,6 +762,155 @@ async function stopServer(ctx) {
 
 // ── UI ───────────────────────────────────────────────────────
 
+// Mounted inside the menu portal, so each opening starts with a clean filter.
+function LocalCatalog({ ctx, data, t, multiple }) {
+  const [query, setQuery] = useState('')
+  const [highlight, setHighlight] = useState(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const list = useRef(null)
+  const input = useRef(null)
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const scan = data.scan || {}
+  const files = new Map((scan.entries || []).map(row => [row.id, row]))
+  const missing = new Set(scan.missing || [])
+  const llama = new Map(Object.entries(data.models || {}))
+  for (const [id, file] of files) {
+    if (id && !llama.has(id) && file.exists && file.staged !== false) llama.set(id, 'unloaded')
+  }
+  const groups = [
+    ['Strata', (data.strata || []).map(m => ({
+      id: m.id, name: m.name || m.id, runtime: 'strata', status: m.status,
+      reason: !m.exists && m.status !== 'loaded' ? t('strata.missing') : '',
+      detail: m.missing?.join(', ')
+    }))],
+    ['llama.cpp', [...llama].filter(([id, status]) => !missing.has(id) || RESIDENT.has(status))
+      .map(([id, status]) => ({ id, name: id, runtime: 'llamacpp', status }))],
+    ['GGUF', [...new Set(scan.unstaged || [])].filter(id => !llama.has(id))
+      .map(id => ({ id, name: id, reason: t('model.unstaged') }))]
+  ]
+  const rows = []
+  for (const [group, items] of groups) {
+    for (const item of items) {
+      const file = item.runtime === 'strata' ? null : files.get(item.id)
+      const size = file?.size_mb
+      const meta = [
+        size ? (size < 1024 ? size + ' MB' : gb(size)) : '',
+        file?.ctx ? Number(file.ctx).toLocaleString() + ' ctx' : ''
+      ].filter(Boolean).join(' · ')
+      const text = [group, item.name, item.id, meta, modelMeta(item.id)].join(' ').toLowerCase()
+      if (!terms.every(term => text.includes(term))) continue
+      const current = RESIDENT.has(item.status)
+      rows.push({ ...item, group, meta, current, key: group + ':' + item.id,
+        disabled: !!(current || multiple || item.reason || item.status === 'loading') })
+    }
+  }
+  const choices = rows.filter(row => !row.disabled)
+  const index = choices.findIndex(row => row.key === highlight)
+  const active = choices[index] || (terms.length ? choices[0] : null)
+
+  const reset = value => {
+    setQuery(value)
+    setHighlight(null)
+    if (list.current) list.current.scrollTop = 0
+  }
+  const keyDown = event => {
+    if (event.key === 'Escape' || event.key === 'Tab') return
+    event.stopPropagation()
+    if (event.nativeEvent?.isComposing || !choices.length) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      if (!event.repeat && active) list.current?.querySelector('[data-kb-active]')?.click()
+      return
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    const from = choices.indexOf(active)
+    const next = event.key === 'ArrowDown' ? (from + 1) % choices.length
+      : from <= 0 ? choices.length - 1 : from - 1
+    setHighlight(choices[next].key)
+    list.current?.querySelectorAll('[data-pickable]')[next]?.scrollIntoView({ block: 'nearest' })
+  }
+  const refresh = async () => {
+    setRefreshing(true)
+    try { await refreshModels(ctx) } finally {
+      setRefreshing(false)
+      input.current?.focus()
+    }
+  }
+  const content = []
+  for (const [group] of groups) {
+    const matches = rows.filter(row => row.group === group)
+    if (!matches.length) continue
+    content.push(jsx('div', {
+      'data-slot': 'dropdown-menu-label', 'data-model-picker-heading': 'true',
+      className: 'px-2.5 py-1.5 text-xs font-medium text-(--ui-text-tertiary)',
+      children: group
+    }, group))
+    for (const row of matches) {
+      const selected = row === active
+      content.push(jsxs(DropdownMenuItem, {
+        className: cn('gap-2 rounded-none px-2.5 py-1 text-xs',
+          selected && 'bg-(--ui-control-active-background) text-foreground'),
+        'data-kb-active': selected ? '' : undefined,
+        'data-pickable': row.disabled ? undefined : '',
+        disabled: row.disabled,
+        title: row.detail || row.id,
+        style: row.current ? { opacity: 1 } : undefined,
+        onSelect: () => { if (!row.disabled) void mountModel(ctx, row.id, row.runtime, data) },
+        children: [
+          jsx('span', { className: 'min-w-0 flex-1 truncate', children: row.name }),
+          row.reason || row.meta ? jsx('span', {
+            className: 'shrink-0 text-[0.625rem] tabular-nums text-(--ui-text-tertiary)',
+            children: row.reason || row.meta
+          }) : null,
+          row.current ? jsx(icons.Check, { 'aria-label': statusText(t, 'loaded'), className: 'size-3.5 shrink-0 text-emerald-500' }) : null
+        ]
+      }, row.key))
+    }
+  }
+  return [
+    jsxs('div', {
+      'data-slot': 'model-picker-filter-bar', className: 'mp-bar flex items-center gap-2 p-2',
+      children: [
+        jsxs('div', {
+          'data-slot': 'dropdown-menu-search', className: 'mp-search flex min-w-0 flex-1 items-center gap-2 px-2 py-1',
+          children: [
+            jsx(icons.Search, { 'aria-hidden': true, className: 'mp-search-icon size-3.5 text-(--ui-text-tertiary)' }),
+            jsx('input', {
+              ref: input, autoFocus: true, spellCheck: false, type: 'text',
+              className: 'mp-search-input h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground focus:outline-hidden',
+              placeholder: t('menu.search'), 'aria-label': t('menu.search'),
+              value: query, onChange: e => reset(e.target.value), onKeyDown: keyDown
+            }),
+            query && jsx('button', {
+              type: 'button', 'aria-label': t('menu.clear'), className: 'shrink-0 text-(--ui-text-tertiary)',
+              onClick: () => { reset(''); input.current?.focus() },
+              children: jsx(icons.X, { className: 'size-3.5' })
+            })
+          ]
+        }),
+        jsx('button', {
+          type: 'button', title: t('refresh.label'), 'aria-label': t('refresh.label'),
+          className: 'mp-control rounded-md p-2 text-(--ui-text-tertiary) hover:text-foreground',
+          style: { minWidth: 0, width: '2.5rem' }, disabled: refreshing,
+          onClick: refresh, children: jsx(icons.RefreshCw, { className: cn('size-3.5', refreshing && 'animate-spin') })
+        })
+      ]
+    }, 'search'),
+    jsx(DropdownMenuSeparator, { className: 'mx-0' }, 'search-sep'),
+    jsx('div', {
+      ref: list, 'data-slot': 'model-catalog-menu',
+      className: 'dt-portal-scrollbar max-h-[max(150px,30dvh)] overflow-y-auto py-0.5',
+      style: { minHeight: 0, maxHeight: 'max(150px, 30dvh)', overflowY: 'auto', overscrollBehavior: 'contain' },
+      children: content.length ? content : jsx('div', {
+        role: 'status', className: 'px-3 py-3 text-xs text-(--ui-text-tertiary)',
+        children: terms.length ? t('menu.noResults') : t('menu.empty')
+      })
+    }, 'list')
+  ]
+}
+
+
 function EjectChip({ ctx }) {
   const pluginT = usePluginI18n(PLUGIN_ID)
   const t = makeT(pluginT)
@@ -773,22 +947,6 @@ function EjectChip({ ctx }) {
   const label = multiple ? resident.length + ' · ' + t('chip.switch') : loaded ? t('chip.switch') : idleLabel
   const StatusIcon = ICONS[loaded ? ov.loadedIcon : ov.idleIcon] || icons.ArrowUp
   const models = Object.entries(data.models || {})
-  const scan = data.scan || {}
-  const missing = new Set(scan.missing || [])
-
-
-  // The picker must work with the engine DOWN too. When the router is not answering,
-  // `data.models` is empty and the old chip fell through to `mountModel(ctx)` with no id —
-  // the route then mounted whichever model it saw first, so the user paid 20 GB of VRAM
-  // for a choice they never made. Presets + the GGUFs on disk still describe the catalog,
-  // so idle options come from both sources and every click names its model.
-  const routerKnown = new Set(models.map(([id]) => id))
-  const unstaged = [...new Set(scan.unstaged || [])].filter(id => !routerKnown.has(id))
-  const pickable = models.filter(([id]) => !missing.has(id))
-  for (const entry of scan.entries || []) {
-    if (!entry?.id || entry.staged === false || routerKnown.has(entry.id) || !entry.exists || missing.has(entry.id)) continue
-    pickable.push([entry.id, 'unloaded'])
-  }
   const tipLabel = loaded
     ? t('tip.loaded', resident.join(', '), vram)
     : data.server
@@ -867,126 +1025,27 @@ function EjectChip({ ctx }) {
 
   const picker = jsxs(DropdownMenu, {
     children: [
-      jsx(DropdownMenuTrigger, {
+      jsxs(DropdownMenuTrigger, {
         className: cn(chipClass, 'data-[state=open]:text-(--ui-text-primary)'),
         title: tipLabel,
         'aria-label': split ? t('chip.switch') + ' · ' + model : label,
         children: chipBody
       }),
-      jsx(DropdownMenuContent, {
+      jsxs(DropdownMenuContent, {
         align: 'end',
         className: 'w-72 p-0',
+        'data-model-picker-surface': 'true',
+        onEntryFocus: event => event.preventDefault(),
+        style: {
+          display: 'flex', flexDirection: 'column',
+          backgroundColor: 'color-mix(in srgb, var(--portal-surface-floating, var(--ui-bg-elevated)) 92%, transparent)',
+          backdropFilter: 'blur(18px) saturate(125%)'
+        },
         side: 'top',
         sideOffset: 8,
         children: [
           multiple ? jsx(DropdownMenuItem, { disabled: true, children: t('menu.multiple') }) : null,
-          ...strata.map(m => jsx(DropdownMenuItem, {
-            className: 'gap-2 rounded-none px-2.5 py-1.5 text-xs',
-            disabled: multiple || !m.exists || m.status === 'loading' || m.status === 'loaded',
-            title: m.missing?.join(', ') || m.id,
-            onSelect: () => void mountModel(ctx, m.id, 'strata', data),
-            children: jsxs('span', {
-              className: 'flex min-w-0 flex-col',
-              children: [
-                jsx('span', { className: 'truncate', children: m.name }),
-                jsx('span', {
-                  className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                  children: m.status === 'loaded' ? '✓ Strata · ' + statusText(t, 'loaded') : m.exists ? 'Strata' : 'Strata · ' + t('strata.missing')
-                })
-              ]
-            })
-          }, 'strata:' + m.id)),
-          !strata.length && pickable.length === 0
-            ? jsx(
-                DropdownMenuItem,
-                {
-                  className: 'gap-2 rounded-none px-2.5 py-1 text-xs',
-                  disabled: true,
-                  children: jsx('span', {
-                    className: 'text-(--ui-text-quaternary)',
-                    children: t('menu.empty')
-                  })
-                },
-                'no-models'
-              )
-            : null,
-          ...pickable
-            .map(([id, status], index) => {
-              const current = resident.includes(id)
-
-              return jsxs(
-                DropdownMenuItem,
-                {
-                  className: 'gap-2 rounded-none px-2.5 py-1 text-xs',
-                  disabled: multiple || current || status === 'loading' || RESIDENT.has(status),
-                  onSelect: () => void mountModel(ctx, id, 'llamacpp', data),
-                  children: [
-                    jsx('span', {
-                      'aria-hidden': true,
-                      className: 'grid size-4 shrink-0 place-items-center text-(--ui-text-quaternary)',
-                      children: jsx(icons.ArrowUp, { className: 'size-3.5', strokeWidth: 1.75 })
-                    }),
-                    jsxs('span', {
-                      className: 'flex min-w-0 flex-1 flex-col',
-                      children: [
-                        jsx('span', { className: 'min-w-0 truncate', children: shortName(id) }),
-                        jsx('span', {
-                          className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                          children: modelMeta(id)
-                        })
-                      ]
-                    }),
-                    current
-                      ? jsx(icons.Check, {
-                          'aria-hidden': true,
-                          className: 'size-3 shrink-0 text-(--ui-text-secondary)',
-                          strokeWidth: 2
-                        })
-                      : jsx('span', {
-                          className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
-                          children: statusText(t, status)
-                        })
-                  ]
-                },
-                `${id}-${index}`
-              )
-            }),
-          ...(unstaged.length
-            ? [
-                jsx(DropdownMenuSeparator, {}, 'unstaged-sep'),
-                ...unstaged.map((id, index) =>
-                  jsxs(
-                    DropdownMenuItem,
-                    {
-                      className: 'gap-2 rounded-none px-2.5 py-1 text-xs',
-                      disabled: true,
-                      children: [
-                        jsx('span', {
-                          'aria-hidden': true,
-                          className: 'grid size-4 shrink-0 place-items-center text-(--ui-text-quaternary)',
-                          children: jsx(icons.Package, { className: 'size-3.5', strokeWidth: 1.75 })
-                        }),
-                        jsxs('span', {
-                          className: 'flex min-w-0 flex-1 flex-col',
-                          children: [
-                            jsx('span', { className: 'min-w-0 truncate text-(--ui-text-quaternary)', children: shortName(id) }),
-                            jsx('span', {
-                              className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                              children: modelMeta(id)
-                            })
-                          ]
-                        }),
-                        jsx('span', {
-                          className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
-                          children: t('model.unstaged')
-                        })
-                      ]
-                    },
-                    `unstaged-${id}-${index}`
-                  )
-                )
-              ]
-            : []),
+          jsx(LocalCatalog, { ctx, data, t, multiple }),
           ...(multiple ? [
             jsx(DropdownMenuSeparator, {}, 'eject-sep'),
             ...currentModels(data).map(({ runtime, model_id }) => {
@@ -1027,25 +1086,23 @@ function EjectChip({ ctx }) {
   // refresh between render and click cannot turn a single eject into eject-all.
   const targetId = active?.id ?? data.resident[0]
   const ejectTitle = ejectLabel + ' · ' + (active ? 'Strata' : 'llama.cpp') + ' · ' + targetId
+  const eject = jsxs('button', {
+    type: 'button',
+    title: ejectTitle,
+    'aria-label': ejectTitle,
+    className: cn(chipClass, 'shrink-0'),
+    onClick: () => void ejectModel(ctx, active || null, targetId),
+    children: [
+      jsx(StatusIcon, { 'aria-hidden': true, className: 'size-3 shrink-0 text-emerald-500', strokeWidth: 1.75 }),
+      jsx('span', { children: ejectLabel })
+    ]
+  })
+  const divider = jsx('span', { 'aria-hidden': true, className: 'h-3 shrink-0 border-l border-(--border)' })
   return jsxs('div', {
     role: 'group',
     'aria-label': model,
     className: 'inline-flex h-full min-w-0 items-center',
-    children: [
-      jsxs('button', {
-        type: 'button',
-        title: ejectTitle,
-        'aria-label': ejectTitle,
-        className: cn(chipClass, 'shrink-0'),
-        onClick: () => void ejectModel(ctx, active || null, targetId),
-        children: [
-          jsx(StatusIcon, { 'aria-hidden': true, className: 'size-3 shrink-0 text-emerald-500', strokeWidth: 1.75 }),
-          jsx('span', { children: ejectLabel })
-        ]
-      }),
-      jsx('span', { 'aria-hidden': true, className: 'h-3 shrink-0 border-l border-(--border)' }),
-      picker
-    ]
+    children: ov.ejectSide === 'right' ? [picker, divider, eject] : [eject, divider, picker]
   })
 }
 
@@ -1506,6 +1563,17 @@ function PluginSettings({ ctx }) {
         placeholder: t('chip.eject'),
         value: ov.ejectText || ''
       }),
+      jsxs('div', {
+        className: 'flex flex-col gap-1.5',
+        children: [
+          jsx('div', { className: 'text-[0.8125rem] font-medium', children: t('settings.ejectSide') }),
+          jsx(SegmentedControl, {
+            options: ['left', 'right'].map(id => ({ id, label: t('settings.' + id) })),
+            onChange: ejectSide => saveOverrides(ctx, { ejectSide }),
+            value: ov.ejectSide
+          })
+        ]
+      }),
       jsx(IconRow, {
         label: t('settings.idleIcon'),
         onChange: next => saveOverrides(ctx, { idleIcon: next }),
@@ -1660,6 +1728,7 @@ export default {
     const storedOverrides = ctx.storage.get(OVR_KEY, {}) || {}
 
     $overrides.set({
+      ejectSide: storedOverrides.ejectSide === 'right' ? 'right' : 'left',
       ejectText: typeof storedOverrides.ejectText === 'string' ? storedOverrides.ejectText : '',
       idleIcon: ICONS[storedOverrides.idleIcon] ? storedOverrides.idleIcon : OVERRIDE_DEFAULTS.idleIcon,
       idleText: typeof storedOverrides.idleText === 'string' ? storedOverrides.idleText : '',

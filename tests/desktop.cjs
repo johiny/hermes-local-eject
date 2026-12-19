@@ -8,10 +8,11 @@ const data = {
   resident: [], strata: [], scan: { entries: [{ id:'B', exists:true, staged:false }], unstaged:['B'] }
 }
 const sdk = Object.fromEntries(source.split('import {')[1].split('}')[0].split(',').map(x => [x.trim(), x.trim()]))
-const jsx = (type, props) => ({ type, ...props })
+const jsx = (type, props) => type?.name === 'LocalCatalog' ? type(props) : ({ ...props, type })
 let sid = 'first'
 const changes = [], errors = []
 const env = {
+  useState:v=>[v,()=>{}],useRef:current=>({current}),
   ...sdk, jsx, jsxs:jsx, cn:()=>'', icons:{}, useQuery:()=>({data}), useValue:a=>a.get(),
   atom:v=>({get:()=>v,set:x=>{v=x}}), usePluginI18n:()=>()=>'', setTimeout:fn=>setImmediate(fn),
   host:{ state:{focusedSessionId:{get:()=>sid}}, request:async (_,body)=>changes.push(body),
@@ -35,7 +36,9 @@ async function test() {
     return finish()
   }}
   const menu=nodes(env.EjectChip({ctx}))
-  assert(!menu.some(n=>n?.type==='button'))
+  assert(!menu.some(n=>n?.['aria-label']?.startsWith('Eject')))
+  assert(menu.some(n=>n?.['data-slot']==='model-catalog-menu'))
+  assert(menu.some(n=>n?.type==='input' && n.autoFocus))
   const rows=menu.filter(n=>n?.type==='DropdownMenuItem' && nodes(n).includes('B'))
   assert.equal(rows.length,1)
   assert(rows[0].disabled)
@@ -67,6 +70,15 @@ async function test() {
   assert(left && right && single.indexOf(left)<single.indexOf(right))
   assert.equal(left['aria-label'],'Eject · llama.cpp · A')
   assert.equal(right['aria-label'],'Switch · A')
+  let stored
+  ctx.storage={set:(key,value)=>{if(key==='overrides')stored=value}}
+  const side=nodes(env.PluginSettings({ctx})).find(n=>n?.type==='SegmentedControl' && n.value==='left')
+  side.onChange('right')
+  assert.equal(stored.ejectSide,'right')
+  const flipped=env.EjectChip({ctx})
+  assert.equal(flipped.children[0].type,'DropdownMenu')
+  assert.equal(flipped.children[2]['aria-label'],'Eject · llama.cpp · A')
+  side.onChange('left')
   assert(!right.onClick && !nodes(right).includes(left))
   assert(!single.includes('Eject · llama.cpp · A'))
   const row=id=>single.find(n=>n?.type==='DropdownMenuItem' && nodes(n).includes(id))
@@ -91,7 +103,7 @@ async function test() {
   const both=nodes(env.EjectChip({ctx}))
   assert(both.includes('Eject · llama.cpp · A'))
   assert(both.includes('Eject · Strata · S'))
-  assert(!both.some(n=>n?.type==='button'))
+  assert(!both.some(n=>n?.['aria-label']?.startsWith('Eject')))
   data.resident=[]
   data.models.A='unloaded'
   const strata=nodes(env.EjectChip({ctx}))
