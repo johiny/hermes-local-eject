@@ -1,6 +1,6 @@
 # Local Eject for Hermes Desktop
 
-Ever had your local LLM write the perfect prompt for ComfyUI, only to hit **Queue** and get `CUDA out of memory`?
+Ever had your local LLM write the perfect prompt for ComfyUI, only to hit **Queue** and get `CUDA out of memory`? Or worse, watch your whole PC freeze and spend the next 30 seconds wondering, "Did I just kill it?"
 
 “Just buy a second GPU.” Yeah, I checked my bank account and made a button instead.
 
