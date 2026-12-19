@@ -42,6 +42,21 @@ _started = False
 _start_lock = threading.Lock()
 
 
+
+def _profile_home():
+    import pathlib
+    try:
+        from hermes_constants import get_hermes_home
+        return get_hermes_home()
+    except ImportError:
+        import os
+        if os.getenv("HERMES_HOME"):
+            return pathlib.Path(os.environ["HERMES_HOME"])
+        if os.name == "nt" and os.getenv("LOCALAPPDATA"):
+            return pathlib.Path(os.environ["LOCALAPPDATA"]) / "hermes"
+        return pathlib.Path.home() / ".hermes"
+
+
 def _health_ok(timeout: float = 3.0) -> bool:
     try:
         with urllib.request.urlopen(HEALTH_URL, timeout=timeout) as response:
@@ -72,7 +87,7 @@ def _config_enabled() -> dict | None:
         import os
         import pathlib
 
-        home = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "config.yaml"
+        home = _profile_home() / "config.yaml"
         config = yaml.safe_load(home.read_text(encoding="utf-8-sig")) or {}
         return config if (config.get("local_runtime") or {}).get("enabled") else None
     except Exception as exc:  # noqa: BLE001
@@ -83,7 +98,7 @@ def _config_enabled() -> dict | None:
         import pathlib
         import re
 
-        home = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "config.yaml"
+        home = _profile_home() / "config.yaml"
         text = home.read_text(encoding="utf-8-sig")
         block = re.search(r"^local_runtime:\s*$((?:\n[ \t]+[^\n]*)*)", text, re.M)
         if block is None:

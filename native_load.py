@@ -57,7 +57,22 @@ _lock = threading.Lock()
 _fired: dict[str, float] = {}
 _status_cache: tuple[float, dict[str, str] | None] = (0.0, None)
 _stats: dict = {"fired": 0, "skipped": 0, "errors": 0, "last": None}
-_state_dir = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "hermes"
+
+def _profile_home():
+    import pathlib
+    try:
+        from hermes_constants import get_hermes_home
+        return get_hermes_home()
+    except ImportError:
+        import os
+        if os.getenv("HERMES_HOME"):
+            return pathlib.Path(os.environ["HERMES_HOME"])
+        if os.name == "nt" and os.getenv("LOCALAPPDATA"):
+            return pathlib.Path(os.environ["LOCALAPPDATA"]) / "hermes"
+        return pathlib.Path.home() / ".hermes"
+
+
+_state_dir = _profile_home()
 
 
 # ── helpers ──────────────────────────────────────────────────

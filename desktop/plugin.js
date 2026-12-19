@@ -47,6 +47,7 @@ const LANGS = ['auto', 'en', 'es', 'ja', 'zh']
 const MESSAGES = {
   en: {
     'chip.mount': 'Mount',
+    'strata.missing': 'Missing files',
     'chip.eject': 'Eject',
     'chip.loading': 'Loading',
     'chip.unloading': 'Ejecting',
@@ -66,7 +67,7 @@ const MESSAGES = {
     'status.unloaded': 'unloaded',
     'status.unknown': 'unknown',
     'refresh.label': 'Refresh models',
-    'refresh.hint': 'Re-reads presets.ini and the model folders: models you deleted disappear, new .gguf files show up.',
+    'refresh.hint': 'Scans Strata, presets.ini and local GGUF folders.',
     'refresh.done': count => `${count} local model${count === 1 ? '' : 's'} found`,
     'refresh.meta': (count, time) => `${count} found · scanned ${time}`,
     'refresh.stale': 'The gateway still runs the previous plugin backend — restart it (hermes gateway restart) to rescan models',
@@ -135,6 +136,7 @@ const MESSAGES = {
   },
   es: {
     'chip.mount': 'Cargar',
+    'strata.missing': 'Faltan archivos',
     'chip.eject': 'Expulsar',
     'chip.loading': 'Cargando',
     'chip.unloading': 'Expulsando',
@@ -154,7 +156,7 @@ const MESSAGES = {
     'status.unloaded': 'descargado',
     'status.unknown': 'desconocido',
     'refresh.label': 'Refrescar modelos',
-    'refresh.hint': 'Vuelve a leer presets.ini y las carpetas de modelos: los que borraste desaparecen y los .gguf nuevos aparecen.',
+    'refresh.hint': 'Busca modelos en Strata, presets.ini y las carpetas de archivos GGUF.',
     'refresh.done': count => `${count} modelo${count === 1 ? '' : 's'} local${count === 1 ? '' : 'es'} encontrado${count === 1 ? '' : 's'}`,
     'refresh.meta': (count, time) => `${count} encontrados · escaneado ${time}`,
     'refresh.stale': 'El gateway sigue con el backend anterior del plugin — reinícialo (hermes gateway restart) para reescanear los modelos',
@@ -223,6 +225,7 @@ const MESSAGES = {
   },
   ja: {
     'chip.mount': '読み込み',
+    'strata.missing': 'ファイル不足',
     'chip.eject': '排出',
     'chip.loading': '読み込み中',
     'chip.unloading': '排出中',
@@ -242,7 +245,7 @@ const MESSAGES = {
     'status.unloaded': '未読込',
     'status.unknown': '不明',
     'refresh.label': 'モデルを再スキャン',
-    'refresh.hint': 'presets.ini とモデルフォルダーを読み直します。削除したモデルは消え、新しい .gguf が現れます。',
+    'refresh.hint': 'Strata、presets.ini、ローカルの GGUF フォルダーを検索します。',
     'refresh.done': count => `${count} 件のローカルモデル`,
     'refresh.meta': (count, time) => `${count} 件 · 走査 ${time}`,
     'refresh.stale': 'ゲートウェイが旧バージョンのプラグイン処理のままです — `hermes gateway restart` で再起動すると再スキャンできます',
@@ -310,6 +313,7 @@ const MESSAGES = {
   },
   zh: {
     'chip.mount': '加载',
+    'strata.missing': '缺少文件',
     'chip.eject': '弹出',
     'chip.loading': '加载中',
     'chip.unloading': '卸载中',
@@ -329,7 +333,7 @@ const MESSAGES = {
     'status.unloaded': '未加载',
     'status.unknown': '未知',
     'refresh.label': '重新扫描模型',
-    'refresh.hint': '重新读取 presets.ini 与模型文件夹：删除的模型会消失，新的 .gguf 会出现。',
+    'refresh.hint': '扫描 Strata、presets.ini 和本地 GGUF 文件夹。',
     'refresh.done': count => `发现 ${count} 个本地模型`,
     'refresh.meta': (count, time) => `${count} 个 · 扫描于 ${time}`,
     'refresh.stale': '网关仍在运行旧版插件后端 — 用 `hermes gateway restart` 重启后可重新扫描模型',
@@ -528,11 +532,21 @@ const statusText = (t, status) => {
 
 // ── actions ──────────────────────────────────────────────────
 
-async function ejectModel(ctx) {
+function activeStrata(state) {
+  return state?.strata?.find(m => m.status === 'loaded')
+}
+
+async function ejectModel(ctx, strata = activeStrata(queryClient.getQueryData(STATE_KEY))) {
   $busy.set({ at: Date.now(), kind: 'unloading' })
 
   try {
-    const res = await ctx.rest('/eject', { body: {}, method: 'POST', timeoutMs: 180_000 })
+    const res = await ctx.rest('/eject', {
+      body: strata ? { runtime: 'strata', model_id: strata.id } : {},
+      method: 'POST',
+      timeoutMs: 200_000
+    })
+    if (strata && !res?.ok) throw new Error(res?.error || 'Strata')
+    if (strata) $busy.set(null)
 
     // No success toast on purpose: the chip goes to "Ejecting…" and then to Mount by itself,
     // which says everything a popup would.
@@ -574,8 +588,9 @@ async function cleanVram(ctx) {
         : null
     const parts = []
 
-    if (res?.ejected?.length) {
-      parts.push(t('toast.gcModels', res.ejected.length))
+    const count = (res?.ejected?.length || 0) + (res?.strata?.unloaded_models?.length || 0)
+    if (count) {
+      parts.push(t('toast.gcModels', count))
     }
 
     if (res?.stopped?.length) {
@@ -659,16 +674,16 @@ async function selectInPicker(ctx, modelId) {
   }
 }
 
-async function mountModel(ctx, modelId) {
+async function mountModel(ctx, modelId, runtime) {
   const t = makeT(ctx.i18n.t)
 
   $busy.set({ at: Date.now(), kind: 'loading', model: modelId || null })
 
   try {
     const res = await ctx.rest('/mount', {
-      body: modelId ? { model_id: modelId } : {},
+      body: modelId ? { model_id: modelId, runtime } : {},
       method: 'POST',
-      timeoutMs: 60_000
+      timeoutMs: runtime === 'strata' ? 460_000 : 60_000
     })
 
     if (!res?.ok) {
@@ -677,10 +692,11 @@ async function mountModel(ctx, modelId) {
       host.notify({
         durationMs: 6000,
         kind: 'error',
-        message: res?.error === 'engine_not_running' ? t('toast.engineDown') : t('toast.mountFailed'),
+        message: runtime === 'strata' && res?.error ? res.error : res?.error === 'engine_not_running' ? t('toast.engineDown') : t('toast.mountFailed'),
         title: t('toast.title')
       })
     } else {
+      if (runtime === 'strata') return
       // Picking a model in the chip is picking it for the chat: leave the native picker where the
       // user already is instead of making them choose the same model twice.
       void selectInPicker(ctx, res?.mounted || modelId)
@@ -688,6 +704,7 @@ async function mountModel(ctx, modelId) {
   } catch (err) {
     host.notifyError(err)
   } finally {
+    if (runtime === 'strata') $busy.set(null)
     queryClient.invalidateQueries({ queryKey: STATE_KEY })
   }
 }
@@ -721,7 +738,7 @@ function EjectChip({ ctx }) {
   const busyState = useValue($busy)
 
   const { data } = useQuery({
-    queryFn: () => ctx.rest('/state'),
+    queryFn: () => ctx.rest('/state', { timeoutMs: 30000 }),
     queryKey: STATE_KEY,
     placeholderData: previous => previous,
     refetchInterval: 8000,
@@ -736,10 +753,12 @@ function EjectChip({ ctx }) {
     return null
   }
 
-  const resident = data.resident || []
+  const strata = data.strata || []
+  const active = activeStrata(data)
+  const resident = active ? ['Strata · ' + active.name] : data.resident || []
   const loaded = resident.length > 0
   const vram = gb(data.vram?.used_mb)
-  const model = loaded ? shortName(resident[0]) : 'local'
+  const model = active ? resident[0] : loaded ? shortName(resident[0]) : 'local'
   const idleLabel = ov.idleText?.trim() || t('chip.mount')
   const ejectLabel = ov.ejectText?.trim() || t('chip.eject')
   const label = loaded ? `${model} · ${ejectLabel}` : idleLabel
@@ -770,7 +789,7 @@ function EjectChip({ ctx }) {
   // reporting the *previous* status, so the chip would look frozen for up to a poll interval.
   // Two sources: the router saying "loading" (whoever triggered it) and our own request.
   const loadingModel = models.find(([, status]) => status === 'loading')?.[0] || null
-  const clientBusy = busyState && Date.now() - (busyState.at || 0) < 180_000 ? busyState : null
+  const clientBusy = busyState && Date.now() - (busyState.at || 0) < 460_000 ? busyState : null
   let busyKind = null
 
   if (loadingModel) {
@@ -854,7 +873,7 @@ function EjectChip({ ctx }) {
       label: tipLabel,
       children: jsxs('button', {
         className: chipClass,
-        onClick: () => void ejectModel(ctx),
+        onClick: () => void ejectModel(ctx, active || null),
         type: 'button',
         children: chipBody
       })
@@ -870,7 +889,23 @@ function EjectChip({ ctx }) {
         side: 'top',
         sideOffset: 8,
         children: [
-          pickable.length === 0
+          ...strata.map(m => jsx(DropdownMenuItem, {
+            className: 'gap-2 rounded-none px-2.5 py-1.5 text-xs',
+            disabled: !m.exists || m.status === 'loading',
+            title: m.missing?.join(', ') || m.id,
+            onSelect: () => void mountModel(ctx, m.id, 'strata'),
+            children: jsxs('span', {
+              className: 'flex min-w-0 flex-col',
+              children: [
+                jsx('span', { className: 'truncate', children: m.name }),
+                jsx('span', {
+                  className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
+                  children: m.exists ? 'Strata' : 'Strata · ' + t('strata.missing')
+                })
+              ]
+            })
+          }, 'strata:' + m.id)),
+          !strata.length && pickable.length === 0
             ? jsx(
                 DropdownMenuItem,
                 {
@@ -1386,7 +1421,7 @@ function PluginSettings({ ctx }) {
 
   // Same key as the chip: React Query shares the cache, so the scan info costs no extra request.
   const { data } = useQuery({
-    queryFn: () => ctx.rest('/state'),
+    queryFn: () => ctx.rest('/state', { timeoutMs: 30000 }),
     queryKey: STATE_KEY,
     placeholderData: previous => previous,
     refetchInterval: 15_000,
@@ -1395,7 +1430,12 @@ function PluginSettings({ ctx }) {
   })
   const scan = data?.scan || {}
   const scanReady = typeof scan.count === 'number'
-  const found = (scan.entries || []).filter(row => row.exists !== false)
+  const request = useValue($busy)
+  const busy = request && Date.now() - request.at < 460_000 ? request : null
+  const found = [
+    ...(data?.strata || []).map(row => ({ ...row, runtime: 'strata' })),
+    ...(scan.entries || []).filter(row => row.exists !== false)
+  ]
 
   const options = LANGUAGE_OPTIONS.map(option =>
     option.id === 'auto' ? { ...option, label: t('settings.auto') } : option
@@ -1496,14 +1536,29 @@ function PluginSettings({ ctx }) {
                         jsxs('span', {
                           className: 'flex min-w-0 flex-col',
                           children: [
-                            jsx('span', { className: 'truncate text-[0.6875rem]', children: shortName(row.id) }),
+                            jsx('span', { className: 'truncate text-[0.6875rem]', children: row.name || shortName(row.id) }),
                             jsx('span', {
                               className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                              children: modelMeta(row.id)
+                              children: row.runtime === 'strata' ? 'Strata' : modelMeta(row.id)
                             })
                           ]
                         }),
-                        jsx('span', {
+                        row.runtime === 'strata' ? jsx('button', {
+                          type: 'button',
+                          className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
+                          title: row.missing?.join(', ') || row.id,
+                          disabled: (!row.exists && row.status !== 'loaded') || row.status === 'loading' ||
+                            busy?.kind === 'cleaning' || busy?.model === row.id ||
+                            (busy?.kind === 'unloading' && row.status === 'loaded') ||
+                            (row.status !== 'loaded' && !!activeStrata(data)),
+                          onClick: () => row.status === 'loaded'
+                            ? void ejectModel(ctx, row)
+                            : void mountModel(ctx, row.id, 'strata'),
+                          children: row.status === 'loaded' ? t('chip.eject')
+                            : !row.exists ? t('strata.missing')
+                            : row.status === 'loading' || busy?.model === row.id ? t('chip.loading')
+                            : t('chip.mount')
+                        }) : jsx('span', {
                           className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
                           children: `${row.size_mb ? gb(row.size_mb) : '—'} · ${
                             row.staged ? t('refresh.staged') : t('refresh.unstaged')
@@ -1598,7 +1653,8 @@ export default {
                 return ''
               }
 
-              const resident = state.resident || []
+              const active = activeStrata(state)
+              const resident = active ? [active.name] : state.resident || []
 
               return resident.length
                 ? read('palette.ejectDetail.loaded', shortName(resident[0]), gb(state.vram?.used_mb))

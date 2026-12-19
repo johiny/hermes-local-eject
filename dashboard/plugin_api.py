@@ -180,6 +180,8 @@ def _alive_base() -> str | None:
             try:
                 with urllib.request.urlopen(base + "/health", timeout=3) as response:
                     if response.status == 200:
+                        if base.rstrip("/") == _STRATA_URL and _strata_live():
+                            continue
                         _alive_cache = (time.time(), base)
                         return base
             except Exception:
@@ -241,7 +243,7 @@ def _presets_path() -> Path:
 
         return state_path().parent / "presets.ini"
     except Exception:
-        return Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "runtimes" / "llamacpp" / "presets.ini"
+        return _runtime_root / "runtimes" / "llamacpp" / "presets.ini"
 
 
 def _presets() -> dict[str, dict[str, str]]:
@@ -269,7 +271,7 @@ def _presets() -> dict[str, dict[str, str]]:
 def _model_dirs() -> list[Path]:
     """Folders worth scanning: wherever the presets point, plus `hermes/models`."""
     candidates = [Path(meta["path"]).parent for meta in _presets().values() if meta["path"]]
-    candidates.append(Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "models")
+    candidates.append(_runtime_root / "models")
     seen: set[str] = set()
     out: list[Path] = []
     for folder in candidates:
@@ -348,8 +350,11 @@ def discover(force: bool = False) -> dict[str, Any]:
         for row in on_disk.values():
             entries.append({**row, "ctx": "", "exists": True, "staged": False})
 
+        strata = strata_models()
+
         payload = {
-            "count": len(entries),
+            "count": len(entries) + len(strata),
+            "strata": strata,
             "dirs": [str(folder) for folder in _model_dirs()],
             "entries": entries,
             "missing": [row["id"] for row in entries if not row["exists"]],
@@ -418,7 +423,7 @@ def strata_status() -> dict[str, Any]:
         loaded = [
             str(item.get("id"))
             for item in models.get("data") or []
-            if str((item.get("status") or {}).get("value")) == "loaded"
+            if item.get("owned_by") == "strata" and str((item.get("status") or {}).get("value")) == "loaded"
         ]
         return {
             "reachable": True,
@@ -452,6 +457,145 @@ def strata_unload(dry_run: bool = True) -> dict[str, Any]:
         info["error"] = str(exc)[:160]
         logger.warning("local-eject: gc could not unload Strata: %s", exc)
     return info
+
+
+def _strata_cli(*args, timeout=20):
+    root = Path(os.environ.get("LOCALAPPDATA", "")) / "Strata" / "terminal" / "current"
+    exe = root / "python" / "python.exe"
+    if os.name == "nt" and exe.is_file():
+        command = [str(exe), "-E", "-s", "-X", "utf8", str(root / "strata.py")]
+    elif os.name != "nt" and (tool := shutil.which("strata")):
+        command = [tool]
+    else:
+        raise RuntimeError("Strata CLI unavailable")
+    result = subprocess.run(
+        [*command, *args, "--json"], capture_output=True, stdin=subprocess.DEVNULL,
+        timeout=timeout, encoding="utf-8", errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        raise RuntimeError(result.stderr.strip()[-240:] or "Strata CLI failed")
+    if result.returncode or not data.get("ok"):
+        raise RuntimeError(str(data.get("error") or data.get("message") or "Strata CLI failed")[:240])
+    return data
+
+
+def strata_models():
+    try:
+        return [
+            dict(id=m["id"], name=m.get("display_name") or m.get("name") or m["id"],
+                 exists=m["component_status"] == "present", runtime="strata",
+                 missing=[f.get("file") for f in m.get("missing", [])])
+            for m in _strata_cli("models", "list")["models"]
+        ]
+    except Exception:
+        logger.debug("Strata catalog unavailable", exc_info=True)
+        return []
+
+
+def _strata_live():
+    try:
+        rows = _strata_call("/v1/models", timeout=2)["data"]
+        return {m["id"]: m["status"]["value"] for m in rows if m.get("owned_by") == "strata"}
+    except Exception:
+        return {}
+
+
+_strata_lock = threading.Lock()
+
+
+def _runtime_home():
+    # This identifies a machine-local runtime, independent of the active chat.
+    # Keep it outside the package so reinstalls and updates preserve ownership.
+    try:
+        from hermes_constants import get_default_hermes_root
+        home = get_default_hermes_root()
+    except ImportError:
+        home = (Path(os.environ["LOCALAPPDATA"]) / "hermes"
+                if os.name == "nt" and os.getenv("LOCALAPPDATA") else Path.home() / ".hermes")
+    return home
+
+
+_runtime_root = _runtime_home()
+_owner_file = _runtime_root / "local-eject" / "strata-owner.json"
+
+
+def _start_strata(model):
+    import hashlib
+    rows = _strata_cli("models", "list")["models"]
+    row = next((m for m in rows if m["id"] == model), None)
+    if not row or row["component_status"] != "present":
+        raise ValueError("Strata · modelo desconocido o incompleto")
+    config = row["source_config"]
+    profiles = _strata_cli("profile", "list")["profiles"]
+    profile = next((p["id"] for p in profiles if p["id"].startswith("hermes-")
+                    and p["source_config"] == config), None)
+    if not profile:
+        profile = "hermes-" + hashlib.sha256(config.encode()).hexdigest()[:16]
+        _strata_cli("profile", "create", profile, "--from-config", config)
+    args = ["--profile", profile]
+    plan = _strata_cli("runtime", "start", *args, "--plan")["plan"]["launch"]
+    opts = plan["effective"]
+    if (plan["source_config"] != config or opts["host"] not in ("localhost", "127.0.0.1")
+            or _STRATA_URL != f"http://{opts['host']}:{opts['port']}"):
+        raise ValueError("Strata · revisa el perfil y LOCAL_EJECT_STRATA_URL")
+    run = _strata_cli("runtime", "start", *args, "--wait", "300", timeout=350)
+    owner = {k: run[k] for k in ("profile", "owner_id", "instance_id")}
+    owner["model"] = model
+    _owner_file.parent.mkdir(exist_ok=True)
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", dir=_owner_file.parent, encoding="utf-8",
+                                     delete=False) as tmp:
+        json.dump(owner, tmp)
+    try:
+        os.replace(tmp.name, _owner_file)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def _strata_action(body, eject=False):
+    model = body.get("model_id")
+    if not _strata_lock.acquire(blocking=False):
+        return {"ok": False, "error": "Strata · operación en curso"}
+    try:
+        if not isinstance(model, str) or not model:
+            raise ValueError("Strata · selecciona un modelo")
+        live = _strata_live()
+        if live and model not in live:
+            raise ValueError("Strata · otro modelo ocupa el servidor")
+        if eject:
+            if not live:
+                raise ValueError("Strata · servidor no disponible")
+            owner = json.loads(_owner_file.read_text("utf-8")) if _owner_file.exists() else {}
+            if owner.get("model") == model:
+                current = _strata_cli("runtime", "status", "--profile", owner["profile"])
+                if any(current.get(key) != owner[key] for key in ("owner_id", "instance_id")):
+                    _owner_file.unlink(missing_ok=True)
+                    owner = {}
+            if owner.get("model") == model:
+                _strata_cli("runtime", "stop", "--profile", owner["profile"],
+                            "--if-owner-id", owner["owner_id"], "--if-instance-id", owner["instance_id"],
+                            "--wait", "120", timeout=140)
+                _owner_file.unlink(missing_ok=True)
+            else:
+                _strata_call("/v1/unload", {}, timeout=180)
+            if _strata_live().get(model) == "loaded":
+                raise RuntimeError("Strata · el modelo sigue cargado")
+            return {"ok": True, "ejected": [model], "runtime": "strata"}
+        if not live:
+            _start_strata(model)
+        elif live[model] != "loaded":
+            _strata_call("/v1/load", {}, timeout=300)
+        if _strata_live().get(model) != "loaded":
+            raise RuntimeError("Strata · no se confirmó la carga del modelo")
+        return {"ok": True, "mounted": model, "runtime": "strata"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:260], "runtime": "strata"}
+    finally:
+        _strata_lock.release()
+
 
 
 # ── zombie GC ────────────────────────────────────────────────
@@ -682,9 +826,22 @@ def discover_route(body: dict | None = None) -> dict[str, Any]:
 
 @router.get("/state")
 def state() -> dict[str, Any]:
+    scan = discover()
+    result = _router_state(scan)
+    live = _strata_live()
+    catalog = {m["id"]: m for m in scan["strata"]}
+    for mid in live:
+        catalog.setdefault(mid, dict(id=mid, name=mid, exists=True, runtime="strata"))
+        result["models"].pop(mid, None)
+    result["resident"] = [m for m in result["resident"] if m not in live]
+    result["strata"] = [dict(m, status=live.get(mid, "unloaded")) for mid, m in catalog.items()]
+    result["enabled"] = bool(result["enabled"] or catalog)
+    return result
+
+
+def _router_state(scan) -> dict[str, Any]:
     models = _models()
     enabled = _supervisor() is not None or _state() is not None
-    scan = discover()
     summary = {
         "count": scan["count"],
         "dirs": scan["dirs"],
@@ -730,6 +887,8 @@ def mount(body: dict | None = None) -> dict[str, Any]:
 
     Returns at once; the chip polls /state until the model is resident.
     """
+    if (body or {}).get("runtime") == "strata":
+        return _strata_action(body, eject=False)
     supervisor = _supervisor()
     alive = _alive_base()
     # A supervisor ADOPTED from a stale `server.json` keeps pointing at the dead ephemeral
@@ -816,6 +975,8 @@ def mount(body: dict | None = None) -> dict[str, Any]:
 @router.post("/eject")
 def eject(body: dict | None = None) -> dict[str, Any]:
     """Unload the named model, or every resident one. Frees VRAM + its commit."""
+    if (body or {}).get("runtime") == "strata":
+        return _strata_action(body, eject=True)
     wanted = (body or {}).get("model_id")
     before = _vram()
     models = _models() or {}

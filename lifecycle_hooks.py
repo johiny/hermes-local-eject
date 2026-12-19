@@ -35,7 +35,7 @@ One hook:
 ```json
 {
   "name": "free-comfyui",
-  "enabled": true,
+  "enabled": false,
   "method": "POST",
   "url": "http://127.0.0.1:8188/free",
   "json": {"unload_models": true, "free_memory": true},
@@ -72,7 +72,7 @@ DEFAULT_CONFIG: dict = {
         "before_load": [
             {
                 "name": "free-comfyui-vram",
-                "enabled": True,
+                "enabled": False,
                 "method": "POST",
                 "url": "http://127.0.0.1:8188/free",
                 "json": {"unload_models": True, "free_memory": True},
@@ -85,7 +85,22 @@ DEFAULT_CONFIG: dict = {
     },
 }
 
-_state_dir = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "local-eject"
+
+def _profile_home():
+    import pathlib
+    try:
+        from hermes_constants import get_hermes_home
+        return get_hermes_home()
+    except ImportError:
+        import os
+        if os.getenv("HERMES_HOME"):
+            return pathlib.Path(os.environ["HERMES_HOME"])
+        if os.name == "nt" and os.getenv("LOCALAPPDATA"):
+            return pathlib.Path(os.environ["LOCALAPPDATA"]) / "hermes"
+        return pathlib.Path.home() / ".hermes"
+
+
+_state_dir = _profile_home() / "local-eject"
 _config_lock = threading.Lock()
 _config_cache: tuple[float, pathlib.Path | None, dict] = (0.0, None, DEFAULT_CONFIG)
 _results: list[dict] = []          # newest last, capped
@@ -375,7 +390,7 @@ def save_config(events: dict, poll_seconds: float | None = None) -> dict:
 
 # ── residency watcher (fires after_load / after_unload) ──────
 def _router_endpoint() -> tuple[str, str] | None:
-    state = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "runtimes" / "llamacpp" / "server.json"
+    state = _profile_home() / "runtimes" / "llamacpp" / "server.json"
     try:
         data = json.loads(state.read_text(encoding="utf-8-sig"))
     except Exception:
