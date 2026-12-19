@@ -1,8 +1,7 @@
 /**
  * local-eject — status-bar chip to eject the local llama.cpp model.
  *
- * - Chip in the right status-bar cluster: shows the loaded model and, on
- *   click, POSTs /eject (the same path as Settings → Local models).
+ * - The status-bar chip offers direct eject on the left and the picker on the right.
  * - ⌘K commands: "Eject local model" and "Stop llama.cpp server".
  * - Default keybind: mod+alt+e (rebindable in Settings → Keybinds).
  * - Settings ▸ Plugins ▸ Local Eject: language picker (Auto / English /
@@ -33,6 +32,7 @@ import {
   useQuery,
   useValue
 } from '@hermes/plugin-sdk'
+import { useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const PLUGIN_ID = 'local-eject'
@@ -47,6 +47,8 @@ const LANGS = ['auto', 'en', 'es', 'ja', 'zh']
 const MESSAGES = {
   en: {
     'chip.mount': 'Mount',
+    'operation.busy': 'Another operation is running',
+    'strata.missing': 'Missing files',
     'chip.eject': 'Eject',
     'chip.loading': 'Loading',
     'chip.unloading': 'Ejecting',
@@ -54,7 +56,15 @@ const MESSAGES = {
     'tip.loading': 'loading the model into VRAM…',
     'tip.unloading': 'freeing the model from VRAM…',
     'tip.cleaning': 'freeing models, the vision sidecar and leftover processes…',
-    'tip.loaded': (model, vram) => `${model} loaded${vram ? ` · VRAM ${vram}` : ''} — click to eject and free VRAM`,
+    'settings.ejectSide': 'Eject button position',
+    'settings.left': 'Left',
+    'settings.right': 'Right',
+    'menu.search': 'Search local models…',
+    'menu.noResults': 'No matching models',
+    'menu.clear': 'Clear search',
+    'chip.switch': 'Switch',
+    'menu.multiple': 'Eject one model first',
+    'tip.loaded': (model, vram) => `${model} loaded${vram ? ` · VRAM ${vram}` : ''} — Select another model`,
     'tip.idle': 'no model loaded — click to mount one into VRAM',
     'tip.down': 'engine is off — click to start it and mount the model',
     'toast.title': 'Local model',
@@ -66,7 +76,7 @@ const MESSAGES = {
     'status.unloaded': 'unloaded',
     'status.unknown': 'unknown',
     'refresh.label': 'Refresh models',
-    'refresh.hint': 'Re-reads presets.ini and the model folders: models you deleted disappear, new .gguf files show up.',
+    'refresh.hint': 'Scans Strata, presets.ini and local GGUF folders.',
     'refresh.done': count => `${count} local model${count === 1 ? '' : 's'} found`,
     'refresh.meta': (count, time) => `${count} found · scanned ${time}`,
     'refresh.stale': 'The gateway still runs the previous plugin backend — restart it (hermes gateway restart) to rescan models',
@@ -135,6 +145,8 @@ const MESSAGES = {
   },
   es: {
     'chip.mount': 'Cargar',
+    'operation.busy': 'Hay otra operación en curso',
+    'strata.missing': 'Faltan archivos',
     'chip.eject': 'Expulsar',
     'chip.loading': 'Cargando',
     'chip.unloading': 'Expulsando',
@@ -142,7 +154,15 @@ const MESSAGES = {
     'tip.loading': 'cargando el modelo a la VRAM…',
     'tip.unloading': 'liberando el modelo de la VRAM…',
     'tip.cleaning': 'liberando modelos, sidecar de visión y procesos huérfanos…',
-    'tip.loaded': (model, vram) => `${model} cargado${vram ? ` · VRAM ${vram}` : ''} — click para expulsar y liberar VRAM`,
+    'settings.ejectSide': 'Posición del botón Expulsar',
+    'settings.left': 'Izquierda',
+    'settings.right': 'Derecha',
+    'menu.search': 'Buscar modelos locales…',
+    'menu.noResults': 'Sin coincidencias',
+    'menu.clear': 'Borrar búsqueda',
+    'chip.switch': 'Cambiar',
+    'menu.multiple': 'Expulsa primero uno de los modelos',
+    'tip.loaded': (model, vram) => `${model} cargado${vram ? ` · VRAM ${vram}` : ''} — Elige otro modelo`,
     'tip.idle': 'sin modelo cargado — click para cargarlo en la VRAM',
     'tip.down': 'motor apagado — click para arrancarlo y cargar el modelo',
     'toast.title': 'Modelo local',
@@ -154,7 +174,7 @@ const MESSAGES = {
     'status.unloaded': 'descargado',
     'status.unknown': 'desconocido',
     'refresh.label': 'Refrescar modelos',
-    'refresh.hint': 'Vuelve a leer presets.ini y las carpetas de modelos: los que borraste desaparecen y los .gguf nuevos aparecen.',
+    'refresh.hint': 'Busca modelos en Strata, presets.ini y las carpetas de archivos GGUF.',
     'refresh.done': count => `${count} modelo${count === 1 ? '' : 's'} local${count === 1 ? '' : 'es'} encontrado${count === 1 ? '' : 's'}`,
     'refresh.meta': (count, time) => `${count} encontrados · escaneado ${time}`,
     'refresh.stale': 'El gateway sigue con el backend anterior del plugin — reinícialo (hermes gateway restart) para reescanear los modelos',
@@ -223,6 +243,8 @@ const MESSAGES = {
   },
   ja: {
     'chip.mount': '読み込み',
+    'operation.busy': '別の操作を実行中です',
+    'strata.missing': 'ファイル不足',
     'chip.eject': '排出',
     'chip.loading': '読み込み中',
     'chip.unloading': '排出中',
@@ -230,7 +252,15 @@ const MESSAGES = {
     'tip.loading': 'モデルを VRAM に読み込み中…',
     'tip.unloading': 'モデルを VRAM から解放中…',
     'tip.cleaning': 'モデル・ビジョンサイドカー・残存プロセスを解放中…',
-    'tip.loaded': (model, vram) => `${model} 読み込み済み${vram ? ` · VRAM ${vram}` : ''} — クリックで排出して VRAM を解放`,
+    'settings.ejectSide': '排出ボタンの位置',
+    'settings.left': '左',
+    'settings.right': '右',
+    'menu.search': 'ローカルモデルを検索…',
+    'menu.noResults': '該当するモデルはありません',
+    'menu.clear': '検索をクリア',
+    'chip.switch': '切り替え',
+    'menu.multiple': '先にモデルを一つ排出してください',
+    'tip.loaded': (model, vram) => `${model} 読み込み済み${vram ? ` · VRAM ${vram}` : ''} — モデルを切り替え`,
     'tip.idle': 'モデル未読み込み — クリックで VRAM に読み込み',
     'tip.down': 'エンジン停止中 — クリックで起動してモデルを読み込み',
     'toast.title': 'ローカルモデル',
@@ -242,7 +272,7 @@ const MESSAGES = {
     'status.unloaded': '未読込',
     'status.unknown': '不明',
     'refresh.label': 'モデルを再スキャン',
-    'refresh.hint': 'presets.ini とモデルフォルダーを読み直します。削除したモデルは消え、新しい .gguf が現れます。',
+    'refresh.hint': 'Strata、presets.ini、ローカルの GGUF フォルダーを検索します。',
     'refresh.done': count => `${count} 件のローカルモデル`,
     'refresh.meta': (count, time) => `${count} 件 · 走査 ${time}`,
     'refresh.stale': 'ゲートウェイが旧バージョンのプラグイン処理のままです — `hermes gateway restart` で再起動すると再スキャンできます',
@@ -310,6 +340,8 @@ const MESSAGES = {
   },
   zh: {
     'chip.mount': '加载',
+    'operation.busy': '其他操作正在运行',
+    'strata.missing': '缺少文件',
     'chip.eject': '弹出',
     'chip.loading': '加载中',
     'chip.unloading': '卸载中',
@@ -317,7 +349,15 @@ const MESSAGES = {
     'tip.loading': '正在将模型加载到显存…',
     'tip.unloading': '正在从显存中释放模型…',
     'tip.cleaning': '正在释放模型、视觉 sidecar 与遗留进程…',
-    'tip.loaded': (model, vram) => `${model} 已加载${vram ? ` · VRAM ${vram}` : ''} — 点击弹出并释放 VRAM`,
+    'settings.ejectSide': '弹出按钮位置',
+    'settings.left': '左侧',
+    'settings.right': '右侧',
+    'menu.search': '搜索本地模型…',
+    'menu.noResults': '没有匹配的模型',
+    'menu.clear': '清空搜索',
+    'chip.switch': '切换',
+    'menu.multiple': '请先弹出一个模型',
+    'tip.loaded': (model, vram) => `${model} 已加载${vram ? ` · VRAM ${vram}` : ''} — 选择其他模型`,
     'tip.idle': '未加载模型 — 点击加载到 VRAM',
     'tip.down': '引擎已停止 — 点击启动并加载模型',
     'toast.title': '本地模型',
@@ -329,7 +369,7 @@ const MESSAGES = {
     'status.unloaded': '未加载',
     'status.unknown': '未知',
     'refresh.label': '重新扫描模型',
-    'refresh.hint': '重新读取 presets.ini 与模型文件夹：删除的模型会消失，新的 .gguf 会出现。',
+    'refresh.hint': '扫描 Strata、presets.ini 和本地 GGUF 文件夹。',
     'refresh.done': count => `发现 ${count} 个本地模型`,
     'refresh.meta': (count, time) => `${count} 个 · 扫描于 ${time}`,
     'refresh.stale': '网关仍在运行旧版插件后端 — 用 `hermes gateway restart` 重启后可重新扫描模型',
@@ -449,7 +489,7 @@ const ICONS = {
 
 const ICON_KEYS = Object.keys(ICONS)
 const OVR_KEY = 'overrides'
-const OVERRIDE_DEFAULTS = { ejectText: '', idleIcon: 'arrow-up', idleText: '', loadedIcon: 'arrow-down' }
+const OVERRIDE_DEFAULTS = { ejectSide: 'left', ejectText: '', idleIcon: 'arrow-up', idleText: '', loadedIcon: 'arrow-down' }
 
 /** Empty string = "use the localized default"; icons fall back to arrow-up/arrow-down. */
 const $overrides = atom({ ...OVERRIDE_DEFAULTS })
@@ -528,45 +568,69 @@ const statusText = (t, status) => {
 
 // ── actions ──────────────────────────────────────────────────
 
-async function ejectModel(ctx) {
-  $busy.set({ at: Date.now(), kind: 'unloading' })
+function activeStrata(state) {
+  return state?.strata?.find(m => m.status === 'loaded')
+}
 
+function focusedChat() {
+  return host.state.focusedSessionId?.get?.() || host.state.activeSessionId?.get?.() || null
+}
+
+// A short POST queues the request. Poll its own ID even when another chat
+// becomes active, so a later operation can never select the wrong model.
+async function modelAction(ctx, path, body, kind) {
+  if ($busy.get()) throw new Error('Local Eject · ' + makeT(ctx.i18n.t)('operation.busy'))
+  const state = queryClient.getQueryData(STATE_KEY)
+  if (state && !state.operation_api) throw new Error(makeT(ctx.i18n.t)('refresh.stale'))
+  const request = { at: Date.now(), kind, model: body.model_id }
+  $busy.set(request)
   try {
-    const res = await ctx.rest('/eject', { body: {}, method: 'POST', timeoutMs: 180_000 })
-
-    // No success toast on purpose: the chip goes to "Ejecting…" and then to Mount by itself,
-    // which says everything a popup would.
-    if (!res?.ejected?.length) {
-      $busy.set(null)
+    let result = await ctx.rest(path, {
+      body: { ...body, background: true }, method: 'POST', timeoutMs: 30_000
+    })
+    const id = result?.id
+    let retries = 0
+    while (result?.pending) {
+      if (!id || Date.now() - request.at > 1_260_000) throw new Error('Local Eject · timeout')
+      $busy.set({ ...request, percent: result.percent })
+      await new Promise(resolve => setTimeout(resolve, 1200))
+      try {
+        result = await ctx.rest('/operation?job_id=' + encodeURIComponent(id), { timeoutMs: 15_000 })
+        retries = 0
+      } catch (err) {
+        if (++retries >= 3) throw err
+        continue
+      }
+      if (result?.id !== id) throw new Error(result?.error || 'Local Eject · operation unavailable')
     }
-  } catch (err) {
-    $busy.set(null)
-    host.notifyError(err)
+    const t = makeT(ctx.i18n.t)
+    if (!result?.ok) {
+      const message = result?.error === 'engine_not_running' ? t('toast.engineDown')
+        : result?.error || t('toast.mountFailed')
+      const done = result?.ejected?.length ? result.ejected.join(', ') + ' ✓ · ' : ''
+      throw new Error(done + message)
+    }
+    return result
   } finally {
+    $busy.set(null)
     queryClient.invalidateQueries({ queryKey: STATE_KEY })
+  }
+}
+
+async function ejectModel(ctx, strata = activeStrata(queryClient.getQueryData(STATE_KEY)), modelId) {
+  try {
+    const body = strata ? { runtime: 'strata', model_id: strata.id } : { model_id: modelId }
+    await modelAction(ctx, '/eject', body, 'unloading')
+  } catch (err) {
+    host.notifyError(err)
   }
 }
 
 async function cleanVram(ctx) {
   const t = makeT(ctx.i18n.t)
 
-  $busy.set({ at: Date.now(), kind: 'cleaning' })
-
   try {
-    const res = await ctx.rest('/gc', { body: { dry_run: false }, method: 'POST', timeoutMs: 180_000 })
-
-    // A gateway started before this backend existed answers with the old shape (only `killed`),
-    // which used to surface as a cheerful "nothing to clean" while models and the sidecar stayed.
-    if (res && !('ejected' in res) && !('stopped' in res)) {
-      host.notify({
-        durationMs: 9000,
-        kind: 'error',
-        message: t('toast.gcStale'),
-        title: t('toast.gcTitle')
-      })
-
-      return
-    }
+    const res = await modelAction(ctx, '/gc', { dry_run: false }, 'cleaning')
 
     const freed =
       typeof res?.vram_before_mb === 'number' && typeof res?.vram_after_mb === 'number'
@@ -574,8 +638,9 @@ async function cleanVram(ctx) {
         : null
     const parts = []
 
-    if (res?.ejected?.length) {
-      parts.push(t('toast.gcModels', res.ejected.length))
+    const count = (res?.ejected?.length || 0) + (res?.strata?.unloaded_models?.length || 0)
+    if (count) {
+      parts.push(t('toast.gcModels', count))
     }
 
     if (res?.stopped?.length) {
@@ -594,13 +659,9 @@ async function cleanVram(ctx) {
     })
   } catch (err) {
     host.notifyError(err)
-  } finally {
-    $busy.set(null)
-    queryClient.invalidateQueries({ queryKey: STATE_KEY })
   }
 }
 
-/** Re-read presets.ini + the model folders (the Refresh button and the menu item). */
 async function refreshModels(ctx) {
   const t = makeT(ctx.i18n.t)
 
@@ -632,14 +693,12 @@ async function refreshModels(ctx) {
   }
 }
 
-async function selectInPicker(ctx, modelId) {
+async function selectInPicker(ctx, modelId, sid) {
   const t = makeT(ctx.i18n.t)
   // No live chat: the app snapshots the persisted composer pick at session.create, so there is
   // nothing to re-point yet. Optional calls keep this alive on an older host build whose plugin
   // SDK lacks focusedSessionId.
-  const sid = host.state.focusedSessionId?.get?.() || host.state.activeSessionId?.get?.() || null
-
-  if (!sid || !modelId || host.state.model?.get?.() === modelId) {
+  if (!sid || sid !== focusedChat() || !modelId || host.state.model?.get?.() === modelId) {
     return
   }
 
@@ -659,36 +718,26 @@ async function selectInPicker(ctx, modelId) {
   }
 }
 
-async function mountModel(ctx, modelId) {
-  const t = makeT(ctx.i18n.t)
+function currentModels(state) {
+  return [
+    ...(state?.resident || []).map(model_id => ({ runtime: 'llamacpp', model_id })),
+    ...(state?.strata || []).filter(m => m.status === 'loaded').map(m => ({ runtime: 'strata', model_id: m.id }))
+  ]
+}
 
-  $busy.set({ at: Date.now(), kind: 'loading', model: modelId || null })
-
+async function mountModel(ctx, modelId, runtime = 'llamacpp', state = queryClient.getQueryData(STATE_KEY)) {
+  const sid = focusedChat()
   try {
-    const res = await ctx.rest('/mount', {
-      body: modelId ? { model_id: modelId } : {},
-      method: 'POST',
-      timeoutMs: 60_000
-    })
-
-    if (!res?.ok) {
-      $busy.set(null)
-
-      host.notify({
-        durationMs: 6000,
-        kind: 'error',
-        message: res?.error === 'engine_not_running' ? t('toast.engineDown') : t('toast.mountFailed'),
-        title: t('toast.title')
-      })
-    } else {
-      // Picking a model in the chip is picking it for the chat: leave the native picker where the
-      // user already is instead of making them choose the same model twice.
-      void selectInPicker(ctx, res?.mounted || modelId)
-    }
+    const sources = currentModels(state)
+    if (sources.some(m => m.runtime === runtime && m.model_id === modelId)) return
+    if (sources.length > 1) throw new Error(makeT(ctx.i18n.t)('menu.multiple'))
+    const source = sources[0]
+    const res = await modelAction(ctx, source ? '/switch' : '/mount',
+      { model_id: modelId, runtime, source }, 'loading')
+    if (res.pending !== false || res.mounted !== modelId) throw new Error(makeT(ctx.i18n.t)('toast.mountFailed'))
+    if (runtime !== 'strata') await selectInPicker(ctx, modelId, sid)
   } catch (err) {
     host.notifyError(err)
-  } finally {
-    queryClient.invalidateQueries({ queryKey: STATE_KEY })
   }
 }
 
@@ -713,6 +762,155 @@ async function stopServer(ctx) {
 
 // ── UI ───────────────────────────────────────────────────────
 
+// Mounted inside the menu portal, so each opening starts with a clean filter.
+function LocalCatalog({ ctx, data, t, multiple }) {
+  const [query, setQuery] = useState('')
+  const [highlight, setHighlight] = useState(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const list = useRef(null)
+  const input = useRef(null)
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const scan = data.scan || {}
+  const files = new Map((scan.entries || []).map(row => [row.id, row]))
+  const missing = new Set(scan.missing || [])
+  const llama = new Map(Object.entries(data.models || {}))
+  for (const [id, file] of files) {
+    if (id && !llama.has(id) && file.exists && file.staged !== false) llama.set(id, 'unloaded')
+  }
+  const groups = [
+    ['Strata', (data.strata || []).map(m => ({
+      id: m.id, name: m.name || m.id, runtime: 'strata', status: m.status,
+      reason: !m.exists && m.status !== 'loaded' ? t('strata.missing') : '',
+      detail: m.missing?.join(', ')
+    }))],
+    ['llama.cpp', [...llama].filter(([id, status]) => !missing.has(id) || RESIDENT.has(status))
+      .map(([id, status]) => ({ id, name: id, runtime: 'llamacpp', status }))],
+    ['GGUF', [...new Set(scan.unstaged || [])].filter(id => !llama.has(id))
+      .map(id => ({ id, name: id, reason: t('model.unstaged') }))]
+  ]
+  const rows = []
+  for (const [group, items] of groups) {
+    for (const item of items) {
+      const file = item.runtime === 'strata' ? null : files.get(item.id)
+      const size = file?.size_mb
+      const meta = [
+        size ? (size < 1024 ? size + ' MB' : gb(size)) : '',
+        file?.ctx ? Number(file.ctx).toLocaleString() + ' ctx' : ''
+      ].filter(Boolean).join(' · ')
+      const text = [group, item.name, item.id, meta, modelMeta(item.id)].join(' ').toLowerCase()
+      if (!terms.every(term => text.includes(term))) continue
+      const current = RESIDENT.has(item.status)
+      rows.push({ ...item, group, meta, current, key: group + ':' + item.id,
+        disabled: !!(current || multiple || item.reason || item.status === 'loading') })
+    }
+  }
+  const choices = rows.filter(row => !row.disabled)
+  const index = choices.findIndex(row => row.key === highlight)
+  const active = choices[index] || (terms.length ? choices[0] : null)
+
+  const reset = value => {
+    setQuery(value)
+    setHighlight(null)
+    if (list.current) list.current.scrollTop = 0
+  }
+  const keyDown = event => {
+    if (event.key === 'Escape' || event.key === 'Tab') return
+    event.stopPropagation()
+    if (event.nativeEvent?.isComposing || !choices.length) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      if (!event.repeat && active) list.current?.querySelector('[data-kb-active]')?.click()
+      return
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    const from = choices.indexOf(active)
+    const next = event.key === 'ArrowDown' ? (from + 1) % choices.length
+      : from <= 0 ? choices.length - 1 : from - 1
+    setHighlight(choices[next].key)
+    list.current?.querySelectorAll('[data-pickable]')[next]?.scrollIntoView({ block: 'nearest' })
+  }
+  const refresh = async () => {
+    setRefreshing(true)
+    try { await refreshModels(ctx) } finally {
+      setRefreshing(false)
+      input.current?.focus()
+    }
+  }
+  const content = []
+  for (const [group] of groups) {
+    const matches = rows.filter(row => row.group === group)
+    if (!matches.length) continue
+    content.push(jsx('div', {
+      'data-slot': 'dropdown-menu-label', 'data-model-picker-heading': 'true',
+      className: 'px-2.5 py-1.5 text-xs font-medium text-(--ui-text-tertiary)',
+      children: group
+    }, group))
+    for (const row of matches) {
+      const selected = row === active
+      content.push(jsxs(DropdownMenuItem, {
+        className: cn('gap-2 rounded-none px-2.5 py-1 text-xs',
+          selected && 'bg-(--ui-control-active-background) text-foreground'),
+        'data-kb-active': selected ? '' : undefined,
+        'data-pickable': row.disabled ? undefined : '',
+        disabled: row.disabled,
+        title: row.detail || row.id,
+        style: row.current ? { opacity: 1 } : undefined,
+        onSelect: () => { if (!row.disabled) void mountModel(ctx, row.id, row.runtime, data) },
+        children: [
+          jsx('span', { className: 'min-w-0 flex-1 truncate', children: row.name }),
+          row.reason || row.meta ? jsx('span', {
+            className: 'shrink-0 text-[0.625rem] tabular-nums text-(--ui-text-tertiary)',
+            children: row.reason || row.meta
+          }) : null,
+          row.current ? jsx(icons.Check, { 'aria-label': statusText(t, 'loaded'), className: 'size-3.5 shrink-0 text-emerald-500' }) : null
+        ]
+      }, row.key))
+    }
+  }
+  return [
+    jsxs('div', {
+      'data-slot': 'model-picker-filter-bar', className: 'mp-bar flex items-center gap-2 p-2',
+      children: [
+        jsxs('div', {
+          'data-slot': 'dropdown-menu-search', className: 'mp-search flex min-w-0 flex-1 items-center gap-2 px-2 py-1',
+          children: [
+            jsx(icons.Search, { 'aria-hidden': true, className: 'mp-search-icon size-3.5 text-(--ui-text-tertiary)' }),
+            jsx('input', {
+              ref: input, autoFocus: true, spellCheck: false, type: 'text',
+              className: 'mp-search-input h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground focus:outline-hidden',
+              placeholder: t('menu.search'), 'aria-label': t('menu.search'),
+              value: query, onChange: e => reset(e.target.value), onKeyDown: keyDown
+            }),
+            query && jsx('button', {
+              type: 'button', 'aria-label': t('menu.clear'), className: 'shrink-0 text-(--ui-text-tertiary)',
+              onClick: () => { reset(''); input.current?.focus() },
+              children: jsx(icons.X, { className: 'size-3.5' })
+            })
+          ]
+        }),
+        jsx('button', {
+          type: 'button', title: t('refresh.label'), 'aria-label': t('refresh.label'),
+          className: 'mp-control rounded-md p-2 text-(--ui-text-tertiary) hover:text-foreground',
+          style: { minWidth: 0, width: '2.5rem' }, disabled: refreshing,
+          onClick: refresh, children: jsx(icons.RefreshCw, { className: cn('size-3.5', refreshing && 'animate-spin') })
+        })
+      ]
+    }, 'search'),
+    jsx(DropdownMenuSeparator, { className: 'mx-0' }, 'search-sep'),
+    jsx('div', {
+      ref: list, 'data-slot': 'model-catalog-menu',
+      className: 'dt-portal-scrollbar max-h-[max(150px,30dvh)] overflow-y-auto py-0.5',
+      style: { minHeight: 0, maxHeight: 'max(150px, 30dvh)', overflowY: 'auto', overscrollBehavior: 'contain' },
+      children: content.length ? content : jsx('div', {
+        role: 'status', className: 'px-3 py-3 text-xs text-(--ui-text-tertiary)',
+        children: terms.length ? t('menu.noResults') : t('menu.empty')
+      })
+    }, 'list')
+  ]
+}
+
+
 function EjectChip({ ctx }) {
   const pluginT = usePluginI18n(PLUGIN_ID)
   const t = makeT(pluginT)
@@ -721,10 +919,10 @@ function EjectChip({ ctx }) {
   const busyState = useValue($busy)
 
   const { data } = useQuery({
-    queryFn: () => ctx.rest('/state'),
+    queryFn: () => ctx.rest('/state', { timeoutMs: 30000 }),
     queryKey: STATE_KEY,
     placeholderData: previous => previous,
-    refetchInterval: 8000,
+    refetchInterval: busyState ? 3000 : 8000,
     retry: false,
     staleTime: 4000
   })
@@ -736,30 +934,19 @@ function EjectChip({ ctx }) {
     return null
   }
 
-  const resident = data.resident || []
+  const strata = data.strata || []
+  const active = activeStrata(data)
+  const resident = [...(active ? ['Strata · ' + active.name] : []), ...(data.resident || [])]
   const loaded = resident.length > 0
   const vram = gb(data.vram?.used_mb)
-  const model = loaded ? shortName(resident[0]) : 'local'
+  const model = active ? resident[0] : loaded ? shortName(resident[0]) : 'local'
   const idleLabel = ov.idleText?.trim() || t('chip.mount')
   const ejectLabel = ov.ejectText?.trim() || t('chip.eject')
-  const label = loaded ? `${model} · ${ejectLabel}` : idleLabel
+  const multiple = resident.length > 1
+  const split = resident.length === 1
+  const label = multiple ? resident.length + ' · ' + t('chip.switch') : loaded ? t('chip.switch') : idleLabel
   const StatusIcon = ICONS[loaded ? ov.loadedIcon : ov.idleIcon] || icons.ArrowUp
   const models = Object.entries(data.models || {})
-  const scan = data.scan || {}
-  const missing = new Set(scan.missing || [])
-  const unstaged = scan.unstaged || []
-
-  // The picker must work with the engine DOWN too. When the router is not answering,
-  // `data.models` is empty and the old chip fell through to `mountModel(ctx)` with no id —
-  // the route then mounted whichever model it saw first, so the user paid 20 GB of VRAM
-  // for a choice they never made. Presets + the GGUFs on disk still describe the catalog,
-  // so idle options come from both sources and every click names its model.
-  const routerKnown = new Set(models.map(([id]) => id))
-  const pickable = models.filter(([id]) => !missing.has(id))
-  for (const entry of scan.entries || []) {
-    if (!entry?.id || routerKnown.has(entry.id) || !entry.exists || missing.has(entry.id)) continue
-    pickable.push([entry.id, 'unloaded'])
-  }
   const tipLabel = loaded
     ? t('tip.loaded', resident.join(', '), vram)
     : data.server
@@ -769,28 +956,16 @@ function EjectChip({ ctx }) {
   // In-flight work beats the polled state: while a model loads or unloads the router keeps
   // reporting the *previous* status, so the chip would look frozen for up to a poll interval.
   // Two sources: the router saying "loading" (whoever triggered it) and our own request.
-  const loadingModel = models.find(([, status]) => status === 'loading')?.[0] || null
-  const clientBusy = busyState && Date.now() - (busyState.at || 0) < 180_000 ? busyState : null
-  let busyKind = null
-
-  if (loadingModel) {
-    busyKind = 'loading'
-  } else if (clientBusy) {
-    if (clientBusy.kind === 'loading') {
-      busyKind = loaded ? null : 'loading'
-    } else if (clientBusy.kind === 'unloading') {
-      busyKind = loaded ? 'unloading' : null
-    } else {
-      // A cleaning run has no router status to derive from: it lasts as long as the request.
-      busyKind = clientBusy.kind
-    }
-  }
-  const busyModel = loadingModel || clientBusy?.model || null
+  const loadingModel = models.find(([, status]) => status === 'loading')?.[0] || strata.find(m => m.status === 'loading')?.id || null
+  const clientBusy = busyState || data.operation
+  const unloadingModel = models.find(([, status]) => status === 'unloading')?.[0]
+  const busyKind = clientBusy?.kind || (loadingModel ? 'loading' : unloadingModel ? 'unloading' : null)
+  const busyModel = clientBusy?.model || loadingModel || unloadingModel
 
   if (busyKind) {
-    const busyLabel = busyModel
-      ? `${t(`chip.${busyKind}`)} ${shortName(busyModel)}`
-      : t(`chip.${busyKind}`)
+    const percent = clientBusy?.percent ?? data.progress?.[busyModel]
+    const busyLabel = t(`chip.${busyKind}`) + (busyModel ? ' ' + shortName(busyModel) : '') +
+      (busyKind === 'loading' && Number.isFinite(percent) ? ' · ' + percent + '%' : '')
 
     return jsx(Tip, {
       label: t(`tip.${busyKind}`),
@@ -834,12 +1009,13 @@ function EjectChip({ ctx }) {
   )
 
   const chipBody = [
-    jsx(StatusIcon, {
+    !split && jsx(StatusIcon, {
       'aria-hidden': true,
       className: cn('size-3 shrink-0', loaded ? 'text-emerald-500' : 'text-(--ui-text-quaternary)'),
       strokeWidth: 1.75
     }),
-    jsx('span', { className: 'truncate', children: label }),
+    split ? jsx('span', { className: 'min-w-0 truncate', children: model }) : null,
+    jsx('span', { className: 'shrink-0', children: split ? '· ' + label : label }),
     jsx(icons.ChevronDown, {
       'aria-hidden': true,
       className: 'size-2.5 shrink-0 opacity-50',
@@ -847,120 +1023,41 @@ function EjectChip({ ctx }) {
     })
   ]
 
-  // Loaded: the chip ejects. Idle: it ALWAYS opens the model picker — never a blind
-  // "mount the first one", so the choice of which model to pay VRAM for stays explicit.
-  if (loaded) {
-    return jsx(Tip, {
-      label: tipLabel,
-      children: jsxs('button', {
-        className: chipClass,
-        onClick: () => void ejectModel(ctx),
-        type: 'button',
-        children: chipBody
-      })
-    })
-  }
-
-  return jsxs(DropdownMenu, {
+  const picker = jsxs(DropdownMenu, {
     children: [
-      jsx(DropdownMenuTrigger, { className: cn(chipClass, 'data-[state=open]:text-(--ui-text-primary)'), children: chipBody }),
-      jsx(DropdownMenuContent, {
+      jsxs(DropdownMenuTrigger, {
+        className: cn(chipClass, 'data-[state=open]:text-(--ui-text-primary)'),
+        title: tipLabel,
+        'aria-label': split ? t('chip.switch') + ' · ' + model : label,
+        children: chipBody
+      }),
+      jsxs(DropdownMenuContent, {
         align: 'end',
         className: 'w-72 p-0',
+        'data-model-picker-surface': 'true',
+        onEntryFocus: event => event.preventDefault(),
+        style: {
+          display: 'flex', flexDirection: 'column',
+          backgroundColor: 'color-mix(in srgb, var(--portal-surface-floating, var(--ui-bg-elevated)) 92%, transparent)',
+          backdropFilter: 'blur(18px) saturate(125%)'
+        },
         side: 'top',
         sideOffset: 8,
         children: [
-          pickable.length === 0
-            ? jsx(
-                DropdownMenuItem,
-                {
-                  className: 'gap-2 rounded-none px-2.5 py-1 text-xs',
-                  disabled: true,
-                  children: jsx('span', {
-                    className: 'text-(--ui-text-quaternary)',
-                    children: t('menu.empty')
-                  })
-                },
-                'no-models'
-              )
-            : null,
-          ...pickable
-            .map(([id, status], index) => {
-              const current = resident.includes(id)
-
-              return jsxs(
-                DropdownMenuItem,
-                {
-                  className: 'gap-2 rounded-none px-2.5 py-1 text-xs',
-                  disabled: status === 'loading' || RESIDENT.has(status),
-                  onSelect: () => void mountModel(ctx, id),
-                  children: [
-                    jsx('span', {
-                      'aria-hidden': true,
-                      className: 'grid size-4 shrink-0 place-items-center text-(--ui-text-quaternary)',
-                      children: jsx(icons.ArrowUp, { className: 'size-3.5', strokeWidth: 1.75 })
-                    }),
-                    jsxs('span', {
-                      className: 'flex min-w-0 flex-1 flex-col',
-                      children: [
-                        jsx('span', { className: 'min-w-0 truncate', children: shortName(id) }),
-                        jsx('span', {
-                          className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                          children: modelMeta(id)
-                        })
-                      ]
-                    }),
-                    current
-                      ? jsx(icons.Check, {
-                          'aria-hidden': true,
-                          className: 'size-3 shrink-0 text-(--ui-text-secondary)',
-                          strokeWidth: 2
-                        })
-                      : jsx('span', {
-                          className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
-                          children: statusText(t, status)
-                        })
-                  ]
-                },
-                `${id}-${index}`
-              )
-            }),
-          ...(unstaged.length
-            ? [
-                jsx(DropdownMenuSeparator, {}, 'unstaged-sep'),
-                ...unstaged.map((id, index) =>
-                  jsxs(
-                    DropdownMenuItem,
-                    {
-                      className: 'gap-2 rounded-none px-2.5 py-1 text-xs',
-                      disabled: true,
-                      children: [
-                        jsx('span', {
-                          'aria-hidden': true,
-                          className: 'grid size-4 shrink-0 place-items-center text-(--ui-text-quaternary)',
-                          children: jsx(icons.Package, { className: 'size-3.5', strokeWidth: 1.75 })
-                        }),
-                        jsxs('span', {
-                          className: 'flex min-w-0 flex-1 flex-col',
-                          children: [
-                            jsx('span', { className: 'min-w-0 truncate text-(--ui-text-quaternary)', children: shortName(id) }),
-                            jsx('span', {
-                              className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                              children: modelMeta(id)
-                            })
-                          ]
-                        }),
-                        jsx('span', {
-                          className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
-                          children: t('model.unstaged')
-                        })
-                      ]
-                    },
-                    `unstaged-${id}-${index}`
-                  )
-                )
-              ]
-            : []),
+          multiple ? jsx(DropdownMenuItem, { disabled: true, children: t('menu.multiple') }) : null,
+          jsx(LocalCatalog, { ctx, data, t, multiple }),
+          ...(multiple ? [
+            jsx(DropdownMenuSeparator, {}, 'eject-sep'),
+            ...currentModels(data).map(({ runtime, model_id }) => {
+              const row = runtime === 'strata' ? strata.find(m => m.id === model_id) : null
+              return jsx(DropdownMenuItem, {
+                className: 'gap-2 rounded-none px-2.5 py-1.5 text-xs',
+                title: model_id,
+                onSelect: () => void ejectModel(ctx, row, model_id),
+                children: ejectLabel + ' · ' + (row ? 'Strata · ' + row.name : 'llama.cpp · ' + shortName(model_id))
+              }, 'eject:' + runtime + ':' + model_id)
+            })
+          ] : []),
           jsx(DropdownMenuSeparator, { className: 'mx-0' }, 'gc-sep'),
           jsxs(
             DropdownMenuItem,
@@ -981,6 +1078,31 @@ function EjectChip({ ctx }) {
         ]
       })
     ]
+  })
+
+  if (!split) return picker
+
+  // Keep the button outside the menu trigger. Capture the displayed ID so a
+  // refresh between render and click cannot turn a single eject into eject-all.
+  const targetId = active?.id ?? data.resident[0]
+  const ejectTitle = ejectLabel + ' · ' + (active ? 'Strata' : 'llama.cpp') + ' · ' + targetId
+  const eject = jsxs('button', {
+    type: 'button',
+    title: ejectTitle,
+    'aria-label': ejectTitle,
+    className: cn(chipClass, 'shrink-0'),
+    onClick: () => void ejectModel(ctx, active || null, targetId),
+    children: [
+      jsx(StatusIcon, { 'aria-hidden': true, className: 'size-3 shrink-0 text-emerald-500', strokeWidth: 1.75 }),
+      jsx('span', { children: ejectLabel })
+    ]
+  })
+  const divider = jsx('span', { 'aria-hidden': true, className: 'h-3 shrink-0 border-l border-(--border)' })
+  return jsxs('div', {
+    role: 'group',
+    'aria-label': model,
+    className: 'inline-flex h-full min-w-0 items-center',
+    children: ov.ejectSide === 'right' ? [picker, divider, eject] : [eject, divider, picker]
   })
 }
 
@@ -1386,7 +1508,7 @@ function PluginSettings({ ctx }) {
 
   // Same key as the chip: React Query shares the cache, so the scan info costs no extra request.
   const { data } = useQuery({
-    queryFn: () => ctx.rest('/state'),
+    queryFn: () => ctx.rest('/state', { timeoutMs: 30000 }),
     queryKey: STATE_KEY,
     placeholderData: previous => previous,
     refetchInterval: 15_000,
@@ -1395,7 +1517,15 @@ function PluginSettings({ ctx }) {
   })
   const scan = data?.scan || {}
   const scanReady = typeof scan.count === 'number'
-  const found = (scan.entries || []).filter(row => row.exists !== false)
+  const request = useValue($busy)
+  const busy = request || data?.operation
+  const mountLabel = currentModels(data).length ? t('chip.switch') : t('chip.mount')
+  const found = [
+    ...(data?.strata || []).map(row => ({ ...row, runtime: 'strata' })),
+    ...(scan.entries || []).filter(row => row.exists !== false).map(row => ({
+      ...row, status: data.models?.[row.id], staged: row.staged || row.id in (data.models || {})
+    }))
+  ]
 
   const options = LANGUAGE_OPTIONS.map(option =>
     option.id === 'auto' ? { ...option, label: t('settings.auto') } : option
@@ -1432,6 +1562,17 @@ function PluginSettings({ ctx }) {
         onChange: next => saveOverrides(ctx, { ejectText: next }),
         placeholder: t('chip.eject'),
         value: ov.ejectText || ''
+      }),
+      jsxs('div', {
+        className: 'flex flex-col gap-1.5',
+        children: [
+          jsx('div', { className: 'text-[0.8125rem] font-medium', children: t('settings.ejectSide') }),
+          jsx(SegmentedControl, {
+            options: ['left', 'right'].map(id => ({ id, label: t('settings.' + id) })),
+            onChange: ejectSide => saveOverrides(ctx, { ejectSide }),
+            value: ov.ejectSide
+          })
+        ]
       }),
       jsx(IconRow, {
         label: t('settings.idleIcon'),
@@ -1496,14 +1637,38 @@ function PluginSettings({ ctx }) {
                         jsxs('span', {
                           className: 'flex min-w-0 flex-col',
                           children: [
-                            jsx('span', { className: 'truncate text-[0.6875rem]', children: shortName(row.id) }),
+                            jsx('span', { className: 'truncate text-[0.6875rem]', children: row.name || shortName(row.id) }),
                             jsx('span', {
                               className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                              children: modelMeta(row.id)
+                              children: row.runtime === 'strata' ? 'Strata' : ['llama.cpp', modelMeta(row.id), row.size_mb && gb(row.size_mb)].filter(Boolean).join(' · ')
                             })
                           ]
                         }),
-                        jsx('span', {
+                        row.runtime === 'strata' ? jsx('button', {
+                          type: 'button',
+                          className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
+                          title: row.missing?.join(', ') || row.id,
+                          disabled: (!row.exists && row.status !== 'loaded') || row.status === 'loading' ||
+                            !!busy ||
+                            (row.status !== 'loaded' && currentModels(data).length > 1),
+                          onClick: () => row.status === 'loaded'
+                            ? void ejectModel(ctx, row)
+                            : void mountModel(ctx, row.id, 'strata', data),
+                          children: row.status === 'loaded' ? t(busy?.kind === 'unloading' && busy.model === row.id ? 'chip.unloading' : 'chip.eject')
+                            : !row.exists ? t('strata.missing')
+                            : row.status === 'loading' || busy?.model === row.id ? t('chip.loading')
+                            : mountLabel
+                        }) : row.staged ? jsx('button', {
+                          type: 'button',
+                          className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
+                          title: row.id,
+                          disabled: !!busy || ['loading', 'unloading'].includes(row.status) || (!RESIDENT.has(row.status) && currentModels(data).length > 1),
+                          onClick: () => RESIDENT.has(row.status)
+                            ? void ejectModel(ctx, null, row.id)
+                            : void mountModel(ctx, row.id, 'llamacpp', data),
+                          children: busy?.model === row.id ? t(`chip.${busy.kind}`)
+                            : RESIDENT.has(row.status) ? t('chip.eject') : mountLabel
+                        }) : jsx('span', {
                           className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
                           children: `${row.size_mb ? gb(row.size_mb) : '—'} · ${
                             row.staged ? t('refresh.staged') : t('refresh.unstaged')
@@ -1563,6 +1728,7 @@ export default {
     const storedOverrides = ctx.storage.get(OVR_KEY, {}) || {}
 
     $overrides.set({
+      ejectSide: storedOverrides.ejectSide === 'right' ? 'right' : 'left',
       ejectText: typeof storedOverrides.ejectText === 'string' ? storedOverrides.ejectText : '',
       idleIcon: ICONS[storedOverrides.idleIcon] ? storedOverrides.idleIcon : OVERRIDE_DEFAULTS.idleIcon,
       idleText: typeof storedOverrides.idleText === 'string' ? storedOverrides.idleText : '',
@@ -1598,7 +1764,8 @@ export default {
                 return ''
               }
 
-              const resident = state.resident || []
+              const active = activeStrata(state)
+              const resident = active ? [active.name] : state.resident || []
 
               return resident.length
                 ? read('palette.ejectDetail.loaded', shortName(resident[0]), gb(state.vram?.used_mb))
