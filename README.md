@@ -188,14 +188,50 @@ The dashboard half is mounted by the host at `/api/plugins/local-eject/`:
 | `GET  /state` | is a model resident, which one, engine health |
 | `POST /mount` | load the selected model |
 | `POST /eject` | unload it and free the VRAM |
-| `POST /gc` | reap orphaned engines (conservative: never the router `server.json` names, never anything younger than the grace window, and a listening non-sidecar orphan is reported, not killed) and, when a Strata server answers on `LOCAL_EJECT_STRATA_URL`, unload its model too |
+| `POST /gc` | Preview or run cleanup using `clean`, `deep` or `zombies` |
 
-### Strata is not a router child
+### VRAM cleanup
 
-A Qwen4 served by Strata keeps its model in its own process, outside `server.json`, so no router
-call reaches it. Strata does expose `POST /v1/unload` and `GET /metrics`; `gc` calls the first when
-the second says a model is loaded, and reports the result under `strata` in the JSON. The same
-endpoint is the useful `before_load` hook when the two runtimes share one card:
+* **Clean VRAM** unloads resident llama.cpp and Strata models. This affects
+  shared models across chats, including models on the configured Strata server.
+* **Deep Clean** also stops registered helpers whose launcher is still alive.
+* **Clean Zombies** only stops registered helpers whose launcher is confirmed
+  dead. It leaves model servers alone.
+
+The two advanced actions show names and PIDs before confirmation. For HTTP,
+send `{"mode":"deep","dry_run":true}` to `POST /gc`, review the response,
+then send the same mode with `dry_run` false and the returned `plan` string.
+A changed selection requires another preview. The settings panel lists results,
+errors and the observed GPU 0 usage change when available. Other GPU workloads
+can affect that reading.
+
+Run `python vram_gc.py --mode deep` in the Hermes environment for a preview.
+Use `--json` for details. Adding `--apply` executes immediately on current targets.
+
+#### Registering a helper
+
+In the launcher, immediately after starting a dedicated, restartable child
+process, register its role with Hermes. For example, an embeddings plugin can use
+
+```python
+from hermes_cli.process_identity import register_child
+
+registered = register_child(proc.pid, "local-eject:aux:embeddings")
+```
+
+Use a descriptive role such as `audio`, `vision` or `embeddings`. Keep secrets
+out of command-line arguments because Hermes records launch metadata.
+Registration is opt-in for each launch. A failed registration leaves the
+helper unmanaged. Existing unregistered processes remain untouched.
+Helpers younger than 120 seconds are skipped by default
+(`LOCAL_EJECT_GC_GRACE_S`). The plugin rechecks process identity before
+stopping a helper and never recursively terminates its children.
+
+### Strata cleanup
+
+Local Eject checks `GET /v1/models` before and after `POST /v1/unload`
+on `LOCAL_EJECT_STRATA_URL`. The unload endpoint can also serve as a
+`before_load` hook when both runtimes share one card:
 
 ```json
 {"name": "eject-strata", "method": "POST",
