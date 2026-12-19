@@ -6,6 +6,7 @@ off. It runs inside the gateway process, so it reuses the supervisor Settings �
 
 Routes (mounted at /api/plugins/local-eject/):
   GET  /state      -> {server, models, resident, vram}
+  GET  /operation  -> current or recent result by job_id for background requests
   POST /mount      -> {ok, mounted}; fires the `before_load` lifecycle hooks first
   POST /eject      -> {ok, ejected, vram_before_mb, vram_after_mb}
   POST /stop       -> {ok}
@@ -190,9 +191,9 @@ def _alive_base() -> str | None:
         return None
 
 
-def _router_call(path: str, payload: dict | None = None, timeout: float = 60) -> Any:
+def _router_call(path: str, payload: dict | None = None, timeout: float = 60, *, base=None) -> Any:
     state = _state() or {}
-    url = _router_base() + path
+    url = (base or _router_base()) + path
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(url, data=body, method="POST" if body is not None else "GET")
     request.add_header("Authorization", f"Bearer {state.get('api_key', '')}")
@@ -203,10 +204,12 @@ def _router_call(path: str, payload: dict | None = None, timeout: float = 60) ->
     return json.loads(raw) if raw.strip() else {}
 
 
-def _router_models() -> dict[str, str]:
-    raw = _router_call("/models", timeout=15)
+def _router_models(base=None, timeout=15) -> dict[str, str]:
+    raw = _router_call("/models", timeout=timeout, base=base)
     models: dict[str, str] = {}
-    for entry in raw.get("data") or []:
+    if not isinstance(raw.get("data"), list):
+        raise RuntimeError("Invalid llama.cpp model list")
+    for entry in raw["data"]:
         status = entry.get("status")
         value = status.get("value") if isinstance(status, dict) else status
         if entry.get("id"):
@@ -220,20 +223,7 @@ def _models() -> dict[str, str] | None:
     None is the honest "engine is not serving" signal: the chip hides instead of
     claiming the rig is free because a stale state file exists.
     """
-    supervisor = _supervisor()
-    if supervisor is not None:
-        try:
-            models = dict(supervisor.models(timeout_s=5))
-            # A supervisor adopted from a stale `server.json` answers `{}` while a live router
-            # serves the models on the configured port — never let that empty view win.
-            if models:
-                return models
-        except Exception:
-            logger.debug("local-eject: supervisor.models() failed", exc_info=True)
-    try:
-        return _router_models()
-    except Exception:
-        return None
+    return _client()[1]
 
 
 def _presets_path() -> Path:
@@ -346,6 +336,8 @@ def discover(force: bool = False) -> dict[str, Any]:
                 }
             )
             on_disk.pop(model_id.lower(), None)
+            if path:
+                on_disk.pop(path.stem.lower(), None)
 
         for row in on_disk.values():
             entries.append({**row, "ctx": "", "exists": True, "staged": False})
@@ -723,7 +715,8 @@ def gc(dry_run: bool = True, include_sidecar: bool = True) -> dict[str, Any]:
 
     before = _vram()
     plan = _gc_plan()
-    models = _models() or {}
+    supervisor, models = _client()
+    models = models or {}
     resident = [mid for mid, status in models.items() if status in _RESIDENT]
     sidecar_pids = [
         row["pid"] for row in _proc_rows()
@@ -754,10 +747,10 @@ def gc(dry_run: bool = True, include_sidecar: bool = True) -> dict[str, Any]:
         result["strata"] = strata_status()
         return result
 
-    supervisor = _supervisor()
-
     # 0. Strata, when it is the one holding the card (it is not a router child)
     result["strata"] = strata_unload(dry_run=False)
+    if result["strata"].get("reachable") and result["strata"].get("error"):
+        result.update(ok=False, error=result["strata"]["error"])
 
     # 1. the vision sidecar (a 4B + mmproj child of the gateway: ~3 GB that a render needs)
     for pid in sidecar_pids:
@@ -775,13 +768,13 @@ def gc(dry_run: bool = True, include_sidecar: bool = True) -> dict[str, Any]:
     # 2. every resident model
     for model_id in resident:
         try:
-            if supervisor is not None:
-                supervisor.unload_model(model_id)
-            else:
-                _router_call("/models/unload", {"model": model_id}, timeout=180)
+            _unload(supervisor, model_id)
             result["ejected"].append(model_id)
             logger.info("local-eject: gc unloaded %s", model_id)
         except Exception as exc:
+            result["ok"] = False
+            result.setdefault("failed", {})[model_id] = str(exc)[:240]
+            result["error"] = str(result["failed"])
             logger.warning("local-eject: gc could not unload %s: %s", model_id, exc)
 
     # 3. orphans left by a previous gateway
@@ -812,10 +805,9 @@ def gc(dry_run: bool = True, include_sidecar: bool = True) -> dict[str, Any]:
 @router.post("/gc")
 def gc_route(body: dict | None = None) -> dict[str, Any]:
     payload = body or {}
-    return gc(
-        dry_run=bool(payload.get("dry_run", False)),
-        include_sidecar=bool(payload.get("include_sidecar", True)),
-    )
+    if payload.get("dry_run"):
+        return gc(True, bool(payload.get("include_sidecar", True)))
+    return _run_action("cleaning", payload, lambda: gc(False, bool(payload.get("include_sidecar", True))))
 
 
 @router.post("/discover")
@@ -835,7 +827,11 @@ def state() -> dict[str, Any]:
         result["models"].pop(mid, None)
     result["resident"] = [m for m in result["resident"] if m not in live]
     result["strata"] = [dict(m, status=live.get(mid, "unloaded")) for mid, m in catalog.items()]
-    result["enabled"] = bool(result["enabled"] or catalog)
+    job = operation()
+    result["operation_api"] = 1
+    result["operation"] = job if job["pending"] else None
+    result["enabled"] = bool(result["enabled"] or catalog or job["pending"] or scan["entries"])
+    result["progress"] = {m: _progress(m) for m, status in result["models"].items() if status == "loading"}
     return result
 
 
@@ -881,130 +877,279 @@ def _runtime_enabled() -> bool:
         return True
 
 
+# Shared by all plugin hosts on the machine. The OS releases the lock even
+# when a gateway exits in the middle of an operation.
+def _job_dir():
+    try:
+        from hermes_constants import get_default_hermes_root
+        root = get_default_hermes_root()
+    except ImportError:
+        root = (Path(os.environ["LOCALAPPDATA"]) / "hermes"
+                if os.name == "nt" and os.getenv("LOCALAPPDATA") else Path.home() / ".hermes")
+    return root / "local-eject"
+
+
+def _claim():
+    folder = _job_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = (folder / "operations.lock").open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except OSError:
+        lock.close()
+        return None
+
+
+def _history():
+    try:
+        return json.loads((_job_dir() / "operations.json").read_text("utf-8"))
+    except FileNotFoundError:
+        return []
+
+
+def _publish(job):
+    # Only the lock holder writes. Retain recent results so a new request
+    # cannot swallow the previous client's final acknowledgement.
+    import tempfile
+    folder = _job_dir()
+    rows = [job] + [r for r in _history() if r["id"] != job["id"]][:7]
+    with tempfile.NamedTemporaryFile("w", dir=folder, encoding="utf-8", delete=False) as out:
+        json.dump(rows, out)
+    try:
+        for attempt in range(6):
+            try:
+                os.replace(out.name, folder / "operations.json")
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(.03)
+    finally:
+        Path(out.name).unlink(missing_ok=True)
+
+
+def _progress(model):
+    try:
+        from hermes_cli.local_runtime.load_progress import get_loading_progress
+        return get_loading_progress().get(model, {}).get("percent")
+    except Exception:
+        return None
+
+
+@router.get("/operation")
+def operation(job_id: str = ""):
+    rows = _history()
+    job = next((r for r in rows if r["id"] == job_id), None) if job_id else next(iter(rows), None)
+    if not job:
+        return {"pending": False, "ok": False, "error": "Operation not found"}
+    if job["pending"]:
+        lock = _claim()
+        if lock is not None:
+            try:
+                job = next((r for r in _history() if r["id"] == job["id"]), job)
+                if job["pending"]:
+                    return dict(job, pending=False, ok=False, error="Operation interrupted")
+            finally:
+                lock.close()
+        elif rows[0]["id"] != job["id"]:
+            return dict(job, pending=False, ok=False, error="Operation interrupted")
+        if job["kind"] == "loading" and job["runtime"] == "llamacpp":
+            job["percent"] = _progress(job["model"])
+    return job
+
+
+def _run_action(kind, body, action):
+    import contextvars
+    import uuid
+    job = dict(id=uuid.uuid4().hex, kind=kind, runtime=body.get("runtime") or "llamacpp",
+               model=body.get("model_id"), pending=True, started=time.time())
+    lock = _claim()
+    if lock is None:
+        return {"ok": False, "error": "Another local model operation is already running"}
+
+    def worker():
+        try:
+            try:
+                result = action()
+            except Exception as exc:
+                logger.warning("local-eject %s failed: %s", kind, exc)
+                result = {"ok": False, "error": str(exc)[:400] or type(exc).__name__}
+            final = {**job, **result, "pending": False}
+            _publish(final)
+            return final
+        finally:
+            lock.close()
+
+    try:
+        _publish(job)
+        if body.get("background") is True:
+            ctx = contextvars.copy_context()
+            threading.Thread(target=ctx.run, args=(worker,), daemon=True,
+                             name="local-eject-" + kind).start()
+            return job
+    except Exception:
+        lock.close()
+        raise
+    return worker()
+
+
+class _HttpRouter:
+    """Keep one endpoint for the command and all postcondition checks."""
+
+    def __init__(self):
+        self.base = _router_base()
+
+    def models(self, timeout_s=15):
+        return _router_models(self.base, timeout_s)
+
+    def load_model(self, model, timeout_s=900):
+        _router_call("/models/load", {"model": model}, timeout_s, base=self.base)
+
+    def unload_model(self, model):
+        _router_call("/models/unload", {"model": model}, 120, base=self.base)
+
+
+def _client():
+    """Choose one responding router for both the command and its confirmation."""
+    sup = _supervisor()
+    if sup is not None:
+        try:
+            models = dict(sup.models(timeout_s=5))
+            if models:
+                return sup, models
+        except Exception:
+            pass
+    try:
+        http = _HttpRouter()
+        return http, http.models()
+    except Exception:
+        return None, None
+
+
+_CONFIRM_SECONDS = 30
+
+
+def _confirm(sup, model, loading):
+    deadline = time.monotonic() + _CONFIRM_SECONDS
+    while True:
+        models = sup.models(timeout_s=5)
+        status = models.get(model)
+        if loading and status in _RESIDENT:
+            return
+        if not loading and status in ("unloaded", "stopped"):
+            return
+        if status in ("failed", "error") or time.monotonic() >= deadline:
+            raise RuntimeError(f"{model}: expected {'loaded' if loading else 'unloaded'}, got {status}")
+        time.sleep(.4)
+
+
+def _mount_llama(target):
+    sup, models = _client()
+    if models is None:
+        if not _runtime_enabled():
+            raise RuntimeError("engine_not_running")
+        from hermes_cli.config import load_config
+        from hermes_cli.local_runtime.bootstrap import ensure_local_runtime
+
+        # ensure_local_runtime starts the server itself. None can also mean
+        # another process won the boot lock, so try the HTTP endpoint again.
+        sup = ensure_local_runtime(load_config(), force=True)
+        global _alive_cache
+        with _alive_lock:
+            _alive_cache = (0.0, None)
+        if sup is None:
+            sup, models = _client()
+        else:
+            models = sup.models(timeout_s=15)
+        if models is None:
+            raise RuntimeError("engine_not_running")
+    if target not in models:
+        raise RuntimeError(f"llama.cpp: {target} is not staged on the router")
+    if models[target] in _RESIDENT:
+        return {"ok": True, "already": True, "mounted": target}
+    if any(s in ("loading", "unloading") for s in models.values()):
+        raise RuntimeError("llama.cpp is already loading or unloading a model")
+    try:
+        _hooks().run("before_load", target)
+    except Exception:
+        logger.warning("before_load hook failed", exc_info=True)
+    sup.load_model(target, timeout_s=900)
+    _confirm(sup, target, True)
+    return {"ok": True, "already": False, "mounted": target}
+
+
 @router.post("/mount")
 def mount(body: dict | None = None) -> dict[str, Any]:
-    """Load a model into the router, starting the engine first when it is down.
+    body = body or {}
+    wanted = body.get("model_id")
+    if not isinstance(wanted, str) or not wanted.strip():
+        return {"ok": False, "error": "Select a model"}
+    if body.get("runtime") not in (None, "llamacpp", "strata"):
+        return {"ok": False, "error": "Unknown runtime"}
+    return _run_action("loading", body, lambda: (
+        _strata_action(body) if body.get("runtime") == "strata" else _mount_llama(wanted)
+    ))
 
-    Returns at once; the chip polls /state until the model is resident.
-    """
-    if (body or {}).get("runtime") == "strata":
-        return _strata_action(body, eject=False)
-    supervisor = _supervisor()
-    alive = _alive_base()
-    # A supervisor ADOPTED from a stale `server.json` keeps pointing at the dead ephemeral
-    # port of a spawn that never survived. `sup.load_model()` against it blocks for the whole
-    # 900 s timeout while nothing happens — that is the chip stuck on "Cargando…" forever.
-    # Only trust the in-process supervisor when its base is the one answering /health.
-    if supervisor is not None:
-        sup_base = str(getattr(supervisor, "base_url", "") or "").rstrip("/")
-        if sup_base.endswith("/v1"):
-            sup_base = sup_base[: -len("/v1")]
-        if alive and sup_base and sup_base != alive:
-            logger.info("local-eject: supervisor at %s is stale (live router %s); using HTTP", sup_base, alive)
-            supervisor = None
-    models = _models()
-    wanted = (body or {}).get("model_id")
 
-    # A dead engine is recoverable (`_load` boots it), so only a disabled runtime
-    # is a hard error — the old guard returned `engine_not_running` for exactly
-    # the case the cold start exists to fix.
-    if models is None and supervisor is None and not _runtime_enabled():
-        return {"ok": False, "error": "engine_not_running", "mounted": None}
+def _unload(sup, model):
+    sup.unload_model(model)
+    _confirm(sup, model, False)
 
-    if models is not None:
-        wanted = wanted or next(
-            (model_id for model_id, status in models.items() if status not in _RESIDENT), None
-        )
-        # Everything resident already? Then "mount" is a no-op for that model.
-        wanted = wanted or next(iter(models), None)
-        if not wanted:
-            return {"ok": False, "error": "no_model", "mounted": None}
-        if models.get(wanted) in _RESIDENT:
-            return {"already": True, "mounted": wanted, "ok": True}
 
-    def _load() -> None:
-        target = wanted
-        sup = supervisor
+def _eject_llama(wanted):
+    global _vram_cache
+    sup, models = _client()
+    if models is None:
+        raise RuntimeError("engine_not_running")
+    if wanted is not None and wanted not in models:
+        raise RuntimeError(f"llama.cpp: unknown model {wanted}")
+    if wanted and models[wanted] not in (*_RESIDENT, "unloaded", "stopped"):
+        raise RuntimeError(f"{wanted}: {models[wanted]}")
+    if any(s in ("loading", "unloading") for s in models.values()):
+        raise RuntimeError("llama.cpp is already loading or unloading a model")
+    targets = [m for m, s in models.items() if s in _RESIDENT and (wanted is None or wanted == m)]
+    before = _vram()
+    ejected, failed = [], {}
+    for model in targets:
         try:
-            if models is None:
-                # No engine answering. `supervisor` is None when the gateway boot
-                # ADOPTED a router that later died (it only reads server.json), so
-                # booting the runtime here is the only way back without a restart.
-                if sup is None:
-                    logger.info("local-eject: booting the local runtime")
-                    from hermes_cli.config import load_config
-                    from hermes_cli.local_runtime.bootstrap import ensure_local_runtime
-
-                    sup = ensure_local_runtime(load_config(), force=True)
-                if sup is None:
-                    logger.warning("local-eject: local runtime is disabled or unavailable")
-                    return
-                if _models() is None:  # nothing listening yet → spawn it ourselves
-                    sup.start(timeout_s=240)
-                available = dict(sup.models(timeout_s=15))
-                # An explicit pick from the menu wins: falling back to "first available" here
-                # mounted a model the user never chose whenever the click had to cold-start
-                # the engine (the picker is what made that visible).
-                if not (target and target in available):
-                    target = next(
-                        (model_id for model_id, status in available.items() if status not in _RESIDENT), None
-                    ) or next(iter(available), None)
-                if not target:
-                    logger.warning("local-eject: engine is up but there is no model to mount")
-                    return
-            # Load through whichever client we actually have: the supervisor we just
-            # booted, the one the gateway owns, or plain HTTP when there is none.
-            # `before_load` runs first: on a 24 GB card the model needs the VRAM another
-            # process (ComfyUI) may still be sitting on.
-            try:
-                _hooks().run("before_load", target)
-            except Exception as hook_exc:  # noqa: BLE001 - hooks are best-effort
-                logger.debug("local-eject: before_load hooks skipped (%s)", hook_exc)
-            if sup is not None:
-                sup.load_model(target, timeout_s=900)
-            else:
-                _router_call("/models/load", {"model": target}, timeout=900)
-            logger.info("local-eject: mounted %s", target)
+            _unload(sup, model)
+            ejected.append(model)
         except Exception as exc:
-            logger.warning("local-eject: mount failed: %s", exc)
-
-    threading.Thread(target=_load, daemon=True, name="local-eject-mount").start()
-    return {"already": False, "mounted": wanted, "ok": True}
+            failed[model] = str(exc)[:240]
+    with _vram_lock:
+        _vram_cache = (0.0, None)
+    after = _vram()
+    return dict(ok=not failed, ejected=ejected, failed=failed,
+                error=" · ".join(f"{m}: {e}" for m, e in failed.items()) or None,
+                vram_before_mb=(before or {}).get("used_mb"),
+                vram_after_mb=(after or {}).get("used_mb"))
 
 
 @router.post("/eject")
 def eject(body: dict | None = None) -> dict[str, Any]:
-    """Unload the named model, or every resident one. Frees VRAM + its commit."""
-    if (body or {}).get("runtime") == "strata":
-        return _strata_action(body, eject=True)
-    wanted = (body or {}).get("model_id")
-    before = _vram()
-    models = _models() or {}
-    targets = [wanted] if wanted else [m for m, s in models.items() if s in _RESIDENT]
+    body = body or {}
+    if body.get("runtime") not in (None, "llamacpp", "strata"):
+        return {"ok": False, "error": "Unknown runtime"}
+    return _run_action("unloading", body, lambda: (
+        _strata_action(body, eject=True) if body.get("runtime") == "strata"
+        else _eject_llama(body.get("model_id"))
+    ))
 
-    ejected: list[str] = []
-    supervisor = _supervisor()
-    for model_id in targets:
-        try:
-            if supervisor is not None:
-                supervisor.unload_model(model_id)
-            else:
-                _router_call("/models/unload", {"model": model_id}, timeout=120)
-            ejected.append(model_id)
-        except Exception as exc:
-            logger.warning("local-eject: unload of %s failed: %s", model_id, exc)
-
-    after = _vram()
-    return {
-        "ok": bool(ejected) or not targets,
-        "ejected": ejected,
-        "vram_before_mb": (before or {}).get("used_mb"),
-        "vram_after_mb": (after or {}).get("used_mb"),
-    }
 
 
 @router.post("/stop")
 def stop() -> dict[str, Any]:
+    return _run_action("unloading", {}, _stop)
+
+
+def _stop() -> dict[str, Any]:
     """Stop the llama.cpp engine entirely (what 'kill the server' does by hand)."""
     supervisor = _supervisor()
     if supervisor is not None:

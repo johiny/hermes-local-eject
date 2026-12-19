@@ -1,0 +1,141 @@
+"""Exercise actual HTTP requests without touching the user's model server."""
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from test_marketplace import load_api
+
+
+class Router(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, value):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(value).encode())
+
+    def do_GET(self):
+        assert self.path == "/models"
+        self.reply({"data": [{"id": m, "status": {"value": v}}
+                             for m, v in self.server.models.items()]})
+
+    def do_POST(self):
+        target = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+        self.server.calls.append((self.path, target))
+        if self.path == "/models/load":
+            self.server.models[target] = "loading"
+            self.server.waiting.set()
+            self.server.go.wait(5)
+            self.server.models[target] = "loaded"
+        elif target != "B":
+            self.server.models[target] = "unloaded"
+        self.reply({"success": True})
+
+
+class Actions(unittest.TestCase):
+    def setUp(self):
+        self.api = load_api()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name, value in [("_job_dir", self.root), ("_supervisor", None),
+                            ("_state", None), ("_vram", None), ("_hooks", Mock()),
+                            ("_progress", 42)]:
+            obj = patch.object(self.api, name, return_value=value)
+            obj.start()
+            self.addCleanup(obj.stop)
+        self.api._CONFIRM_SECONDS = 0
+
+    def router(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Router)
+        srv.models = {"A": "unloaded", "B": "unloaded"}
+        srv.calls = []
+        srv.waiting, srv.go = threading.Event(), threading.Event()
+        self.api._router_base = lambda: "http://127.0.0.1:" + str(srv.server_port)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.go.set)
+        return srv
+
+    def test_http_loading_progress_exclusion_and_eject(self):
+        srv = self.router()
+        ack = self.api.mount({"model_id": "A", "background": True})
+        self.assertTrue(ack["pending"])
+        self.assertNotIn("mounted", ack)
+        self.assertTrue(srv.waiting.wait(3))
+        self.assertEqual(self.api.operation(ack["id"])["percent"], 42)
+        self.assertFalse(self.api.mount({"runtime": "strata", "model_id": "B"})["ok"])
+        code = """import sys
+from pathlib import Path
+from test_marketplace import load_api
+m=load_api()
+m._job_dir=lambda:Path(sys.argv[1])
+assert m._claim() is None
+"""
+        try:
+            subprocess.run([sys.executable, "-c", code, str(self.root)],
+                           cwd=Path(__file__).parent, check=True, timeout=10)
+        finally:
+            srv.go.set()
+        for _ in range(100):
+            result = self.api.operation(ack["id"])
+            if not result["pending"]:
+                break
+            time.sleep(.04)
+        self.assertEqual(result["mounted"], "A")
+        self.assertTrue(result["ok"])
+        self.assertTrue(self.api.mount({"model_id": "A"})["already"])
+        self.assertTrue(self.api.eject({"model_id": "A"})["ok"])
+        self.assertEqual(srv.calls, [("/models/load", "A"), ("/models/unload", "A")])
+        self.assertEqual(self.api.operation(ack["id"])["mounted"], "A")
+
+    def test_partial_and_unconfirmed(self):
+        srv = self.router()
+        srv.models = {"A": "loaded", "B": "ready"}
+        result = self.api.eject()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["ejected"], ["A"])
+        self.assertIn("B", result["failed"])
+        self.assertFalse(self.api.eject({"model_id": "B"})["ok"])
+
+    def test_cold_start_never_substitutes(self):
+        from hermes_cli.local_runtime import bootstrap
+        from hermes_cli import config
+        sup = Mock()
+        sup.models.return_value = {"B": "unloaded"}
+        with patch.object(self.api, "_client", return_value=(None, None)), \
+             patch.object(config, "load_config", return_value={"local_runtime": {"enabled": True}}), \
+             patch.object(bootstrap, "ensure_local_runtime", return_value=sup):
+            self.assertFalse(self.api.mount({"model_id": "A"})["ok"])
+            self.assertFalse(self.api.mount({})["ok"])
+            sup.load_model.assert_not_called()
+            sup.start.assert_not_called()
+            sup.models.side_effect = [{"A": "unloaded"}, {"A": "ready"}]
+            self.assertEqual(self.api.mount({"model_id": "A"})["mounted"], "A")
+
+    def test_offline_and_load_failure(self):
+        with patch.object(self.api, "_client", return_value=(None, None)):
+            self.assertFalse(self.api.eject()["ok"])
+        sup = Mock()
+        sup.load_model.side_effect = RuntimeError("out of VRAM")
+        with patch.object(self.api, "_client", return_value=(sup, {"A": "unloaded"})):
+            result = self.api.mount({"model_id": "A"})
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["error"], "out of VRAM")
+            sup.load_model.side_effect = None
+            sup.models.return_value = {"A": "unloaded"}
+            self.assertFalse(self.api.mount({"model_id": "A"})["ok"])
+
+    def test_crashed_worker(self):
+        self.api._publish({"pending": True, "id": "interrupted"})
+        self.assertFalse(self.api.operation()["pending"])
+        self.assertFalse(self.api.operation()["ok"])

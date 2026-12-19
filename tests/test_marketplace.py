@@ -45,6 +45,7 @@ class MarketplaceTest(unittest.TestCase):
     def test_external_server_is_only_unloaded(self):
         api = load_api()
         with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(api, "_job_dir", return_value=Path(tmp)), \
              patch.object(api, "_owner_file", Path(tmp) / "absent.json"), \
              patch.object(api, "_strata_live", side_effect=[{"sample": "loaded"}, {}]), \
              patch.object(api, "_strata_cli") as cli, patch.object(api, "_strata_call") as http:

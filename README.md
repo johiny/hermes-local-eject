@@ -184,6 +184,20 @@ The dashboard half is mounted by the host at `/api/plugins/local-eject/`:
 | `POST /eject` | unload it and free the VRAM |
 | `POST /gc` | reap orphaned engines (conservative: never the router `server.json` names, never anything younger than the grace window, and a listening non-sidecar orphan is reported, not killed) and, when a Strata server answers on `LOCAL_EJECT_STRATA_URL`, unload its model too |
 
+### Tracking operations
+
+Send an explicit model ID with Mount. A model missing from the router will fail without
+loading a substitute. With `"background": true`, Mount, Eject and Clean VRAM return
+a pending ID. Poll `GET /operation?job_id=<id>` until `pending` is false. Check `ok`,
+`error` and, for partial ejections, `ejected` and `failed`. With no background flag,
+the response waits for completion. Desktop uses background requests.
+
+The default Hermes root holds a lock file and the last eight operation results in
+`local-eject/operations.json`. The lock coordinates Local Eject actions across profile
+processes. Other clients can still use the servers independently. Loading percentages
+are shown when llama.cpp supplies telemetry. Session selection follows a confirmed
+llama.cpp load only if the original chat is still focused.
+
 ### Strata is not a router child
 
 A Qwen4 served by Strata keeps its model in its own process, outside `server.json`, so no router

@@ -1,0 +1,68 @@
+const fs = require('node:fs')
+const assert = require('node:assert/strict')
+const vm = require('node:vm')
+const path = require('node:path')
+const source = fs.readFileSync(path.join(__dirname, '../desktop/plugin.js'), 'utf8')
+const data = {
+  operation_api: 1, enabled: true, server: true, models: { A: 'unloaded' },
+  resident: [], strata: [], scan: { entries: [{ id:'B', exists:true, staged:false }], unstaged:['B'] }
+}
+const sdk = Object.fromEntries(source.split('import {')[1].split('}')[0].split(',').map(x => [x.trim(), x.trim()]))
+const jsx = (type, props) => ({ type, ...props })
+let sid = 'first'
+const changes = [], errors = []
+const env = {
+  ...sdk, jsx, jsxs:jsx, cn:()=>'', icons:{}, useQuery:()=>({data}), useValue:a=>a.get(),
+  atom:v=>({get:()=>v,set:x=>{v=x}}), usePluginI18n:()=>()=>'', setTimeout:fn=>setImmediate(fn),
+  host:{ state:{focusedSessionId:{get:()=>sid}}, request:async (_,body)=>changes.push(body),
+    notifyError:e=>errors.push(e.message) },
+  queryClient:{getQueryData:()=>data,invalidateQueries(){}}
+}
+vm.runInNewContext(source.slice(source.indexOf('const PLUGIN_ID'),source.indexOf('export default'))+
+  "\n$lang.set('en');this.busy=$busy",env)
+function nodes(x) {
+  return Array.isArray(x)?x.flatMap(nodes):x && typeof x==='object'?[x,...nodes(x.children)]:[x]
+}
+async function test() {
+  let finish
+  const ctx={i18n:{},rest:async (url,opts)=>{
+    if (url==='/mount') {
+      assert.equal(opts.body.model_id,'A')
+      assert.equal(opts.body.background,true)
+      return {pending:true,id:'task',percent:37}
+    }
+    assert.equal(url,'/operation?job_id=task')
+    return finish()
+  }}
+  const menu=nodes(env.EjectChip({ctx}))
+  const rows=menu.filter(n=>n?.type==='DropdownMenuItem' && nodes(n).includes('B'))
+  assert.equal(rows.length,1)
+  assert(rows[0].disabled)
+  finish=()=>{
+    assert.equal(changes.length,0)
+    assert(nodes(env.EjectChip({ctx})).some(x=>typeof x==='string' && x.includes('37%')))
+    sid='second'
+    return {id:'task',pending:false,ok:true,mounted:'A'}
+  }
+  await env.mountModel(ctx,'A')
+  assert.equal(changes.length,0)
+  assert.equal(errors.length,0)
+  finish=()=>({id:'task',pending:false,ok:false,error:'load failed'})
+  await env.mountModel(ctx,'A')
+  assert.deepEqual(errors,['load failed'])
+  assert.equal(env.busy.get(),null)
+  assert.equal(changes.length,0)
+  finish=()=>({id:'task',pending:false,ok:true,mounted:'A'})
+  await env.mountModel(ctx,'A')
+  assert.equal(changes.length,1)
+  assert.equal(changes[0].session_id,'second')
+  assert.equal(changes[0].value,'A --provider llamacpp')
+  data.resident=['A']
+  data.models.A='loaded'
+  data.strata=[{id:'S',name:'S',status:'loaded',exists:true}]
+  const both=nodes(env.EjectChip({ctx}))
+  assert(both.includes('Eject · llama.cpp · A'))
+  assert(both.includes('Eject · Strata'))
+  console.log('PASS: progress, unconfigured GGUF, failed load, chat switch, picker, dual residency')
+}
+test().catch(e=>{console.error(e);process.exitCode=1})

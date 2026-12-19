@@ -47,6 +47,7 @@ const LANGS = ['auto', 'en', 'es', 'ja', 'zh']
 const MESSAGES = {
   en: {
     'chip.mount': 'Mount',
+    'operation.busy': 'Another operation is running',
     'strata.missing': 'Missing files',
     'chip.eject': 'Eject',
     'chip.loading': 'Loading',
@@ -136,6 +137,7 @@ const MESSAGES = {
   },
   es: {
     'chip.mount': 'Cargar',
+    'operation.busy': 'Hay otra operación en curso',
     'strata.missing': 'Faltan archivos',
     'chip.eject': 'Expulsar',
     'chip.loading': 'Cargando',
@@ -225,6 +227,7 @@ const MESSAGES = {
   },
   ja: {
     'chip.mount': '読み込み',
+    'operation.busy': '別の操作を実行中です',
     'strata.missing': 'ファイル不足',
     'chip.eject': '排出',
     'chip.loading': '読み込み中',
@@ -313,6 +316,7 @@ const MESSAGES = {
   },
   zh: {
     'chip.mount': '加载',
+    'operation.busy': '其他操作正在运行',
     'strata.missing': '缺少文件',
     'chip.eject': '弹出',
     'chip.loading': '加载中',
@@ -536,51 +540,65 @@ function activeStrata(state) {
   return state?.strata?.find(m => m.status === 'loaded')
 }
 
-async function ejectModel(ctx, strata = activeStrata(queryClient.getQueryData(STATE_KEY))) {
-  $busy.set({ at: Date.now(), kind: 'unloading' })
+function focusedChat() {
+  return host.state.focusedSessionId?.get?.() || host.state.activeSessionId?.get?.() || null
+}
 
+// A short POST queues the request. Poll its own ID even when another chat
+// becomes active, so a later operation can never select the wrong model.
+async function modelAction(ctx, path, body, kind) {
+  if ($busy.get()) throw new Error('Local Eject · ' + makeT(ctx.i18n.t)('operation.busy'))
+  const state = queryClient.getQueryData(STATE_KEY)
+  if (state && !state.operation_api) throw new Error(makeT(ctx.i18n.t)('refresh.stale'))
+  const request = { at: Date.now(), kind, model: body.model_id }
+  $busy.set(request)
   try {
-    const res = await ctx.rest('/eject', {
-      body: strata ? { runtime: 'strata', model_id: strata.id } : {},
-      method: 'POST',
-      timeoutMs: 200_000
+    let result = await ctx.rest(path, {
+      body: { ...body, background: true }, method: 'POST', timeoutMs: 30_000
     })
-    if (strata && !res?.ok) throw new Error(res?.error || 'Strata')
-    if (strata) $busy.set(null)
-
-    // No success toast on purpose: the chip goes to "Ejecting…" and then to Mount by itself,
-    // which says everything a popup would.
-    if (!res?.ejected?.length) {
-      $busy.set(null)
+    const id = result?.id
+    let retries = 0
+    while (result?.pending) {
+      if (!id || Date.now() - request.at > 1_260_000) throw new Error('Local Eject · timeout')
+      $busy.set({ ...request, percent: result.percent })
+      await new Promise(resolve => setTimeout(resolve, 1200))
+      try {
+        result = await ctx.rest('/operation?job_id=' + encodeURIComponent(id), { timeoutMs: 15_000 })
+        retries = 0
+      } catch (err) {
+        if (++retries >= 3) throw err
+        continue
+      }
+      if (result?.id !== id) throw new Error(result?.error || 'Local Eject · operation unavailable')
     }
-  } catch (err) {
-    $busy.set(null)
-    host.notifyError(err)
+    const t = makeT(ctx.i18n.t)
+    if (!result?.ok) {
+      const message = result?.error === 'engine_not_running' ? t('toast.engineDown')
+        : result?.error || t('toast.mountFailed')
+      const done = result?.ejected?.length ? result.ejected.join(', ') + ' ✓ · ' : ''
+      throw new Error(done + message)
+    }
+    return result
   } finally {
+    $busy.set(null)
     queryClient.invalidateQueries({ queryKey: STATE_KEY })
+  }
+}
+
+async function ejectModel(ctx, strata = activeStrata(queryClient.getQueryData(STATE_KEY)), modelId) {
+  try {
+    const body = strata ? { runtime: 'strata', model_id: strata.id } : { model_id: modelId }
+    await modelAction(ctx, '/eject', body, 'unloading')
+  } catch (err) {
+    host.notifyError(err)
   }
 }
 
 async function cleanVram(ctx) {
   const t = makeT(ctx.i18n.t)
 
-  $busy.set({ at: Date.now(), kind: 'cleaning' })
-
   try {
-    const res = await ctx.rest('/gc', { body: { dry_run: false }, method: 'POST', timeoutMs: 180_000 })
-
-    // A gateway started before this backend existed answers with the old shape (only `killed`),
-    // which used to surface as a cheerful "nothing to clean" while models and the sidecar stayed.
-    if (res && !('ejected' in res) && !('stopped' in res)) {
-      host.notify({
-        durationMs: 9000,
-        kind: 'error',
-        message: t('toast.gcStale'),
-        title: t('toast.gcTitle')
-      })
-
-      return
-    }
+    const res = await modelAction(ctx, '/gc', { dry_run: false }, 'cleaning')
 
     const freed =
       typeof res?.vram_before_mb === 'number' && typeof res?.vram_after_mb === 'number'
@@ -609,13 +627,9 @@ async function cleanVram(ctx) {
     })
   } catch (err) {
     host.notifyError(err)
-  } finally {
-    $busy.set(null)
-    queryClient.invalidateQueries({ queryKey: STATE_KEY })
   }
 }
 
-/** Re-read presets.ini + the model folders (the Refresh button and the menu item). */
 async function refreshModels(ctx) {
   const t = makeT(ctx.i18n.t)
 
@@ -647,14 +661,12 @@ async function refreshModels(ctx) {
   }
 }
 
-async function selectInPicker(ctx, modelId) {
+async function selectInPicker(ctx, modelId, sid) {
   const t = makeT(ctx.i18n.t)
   // No live chat: the app snapshots the persisted composer pick at session.create, so there is
   // nothing to re-point yet. Optional calls keep this alive on an older host build whose plugin
   // SDK lacks focusedSessionId.
-  const sid = host.state.focusedSessionId?.get?.() || host.state.activeSessionId?.get?.() || null
-
-  if (!sid || !modelId || host.state.model?.get?.() === modelId) {
+  if (!sid || sid !== focusedChat() || !modelId || host.state.model?.get?.() === modelId) {
     return
   }
 
@@ -675,37 +687,13 @@ async function selectInPicker(ctx, modelId) {
 }
 
 async function mountModel(ctx, modelId, runtime) {
-  const t = makeT(ctx.i18n.t)
-
-  $busy.set({ at: Date.now(), kind: 'loading', model: modelId || null })
-
+  const sid = focusedChat()
   try {
-    const res = await ctx.rest('/mount', {
-      body: modelId ? { model_id: modelId, runtime } : {},
-      method: 'POST',
-      timeoutMs: runtime === 'strata' ? 460_000 : 60_000
-    })
-
-    if (!res?.ok) {
-      $busy.set(null)
-
-      host.notify({
-        durationMs: 6000,
-        kind: 'error',
-        message: runtime === 'strata' && res?.error ? res.error : res?.error === 'engine_not_running' ? t('toast.engineDown') : t('toast.mountFailed'),
-        title: t('toast.title')
-      })
-    } else {
-      if (runtime === 'strata') return
-      // Picking a model in the chip is picking it for the chat: leave the native picker where the
-      // user already is instead of making them choose the same model twice.
-      void selectInPicker(ctx, res?.mounted || modelId)
-    }
+    const res = await modelAction(ctx, '/mount', { model_id: modelId, runtime }, 'loading')
+    if (res.pending !== false || res.mounted !== modelId) throw new Error(makeT(ctx.i18n.t)('toast.mountFailed'))
+    if (runtime !== 'strata') await selectInPicker(ctx, modelId, sid)
   } catch (err) {
     host.notifyError(err)
-  } finally {
-    if (runtime === 'strata') $busy.set(null)
-    queryClient.invalidateQueries({ queryKey: STATE_KEY })
   }
 }
 
@@ -741,7 +729,7 @@ function EjectChip({ ctx }) {
     queryFn: () => ctx.rest('/state', { timeoutMs: 30000 }),
     queryKey: STATE_KEY,
     placeholderData: previous => previous,
-    refetchInterval: 8000,
+    refetchInterval: busyState ? 3000 : 8000,
     retry: false,
     staleTime: 4000
   })
@@ -755,18 +743,18 @@ function EjectChip({ ctx }) {
 
   const strata = data.strata || []
   const active = activeStrata(data)
-  const resident = active ? ['Strata · ' + active.name] : data.resident || []
+  const resident = [...(active ? ['Strata · ' + active.name] : []), ...(data.resident || [])]
   const loaded = resident.length > 0
   const vram = gb(data.vram?.used_mb)
   const model = active ? resident[0] : loaded ? shortName(resident[0]) : 'local'
   const idleLabel = ov.idleText?.trim() || t('chip.mount')
   const ejectLabel = ov.ejectText?.trim() || t('chip.eject')
-  const label = loaded ? `${model} · ${ejectLabel}` : idleLabel
+  const label = resident.length > 1 ? resident.length + ' · ' + ejectLabel : loaded ? `${model} · ${ejectLabel}` : idleLabel
   const StatusIcon = ICONS[loaded ? ov.loadedIcon : ov.idleIcon] || icons.ArrowUp
   const models = Object.entries(data.models || {})
   const scan = data.scan || {}
   const missing = new Set(scan.missing || [])
-  const unstaged = scan.unstaged || []
+
 
   // The picker must work with the engine DOWN too. When the router is not answering,
   // `data.models` is empty and the old chip fell through to `mountModel(ctx)` with no id —
@@ -774,9 +762,10 @@ function EjectChip({ ctx }) {
   // for a choice they never made. Presets + the GGUFs on disk still describe the catalog,
   // so idle options come from both sources and every click names its model.
   const routerKnown = new Set(models.map(([id]) => id))
+  const unstaged = [...new Set(scan.unstaged || [])].filter(id => !routerKnown.has(id))
   const pickable = models.filter(([id]) => !missing.has(id))
   for (const entry of scan.entries || []) {
-    if (!entry?.id || routerKnown.has(entry.id) || !entry.exists || missing.has(entry.id)) continue
+    if (!entry?.id || entry.staged === false || routerKnown.has(entry.id) || !entry.exists || missing.has(entry.id)) continue
     pickable.push([entry.id, 'unloaded'])
   }
   const tipLabel = loaded
@@ -788,28 +777,16 @@ function EjectChip({ ctx }) {
   // In-flight work beats the polled state: while a model loads or unloads the router keeps
   // reporting the *previous* status, so the chip would look frozen for up to a poll interval.
   // Two sources: the router saying "loading" (whoever triggered it) and our own request.
-  const loadingModel = models.find(([, status]) => status === 'loading')?.[0] || null
-  const clientBusy = busyState && Date.now() - (busyState.at || 0) < 460_000 ? busyState : null
-  let busyKind = null
-
-  if (loadingModel) {
-    busyKind = 'loading'
-  } else if (clientBusy) {
-    if (clientBusy.kind === 'loading') {
-      busyKind = loaded ? null : 'loading'
-    } else if (clientBusy.kind === 'unloading') {
-      busyKind = loaded ? 'unloading' : null
-    } else {
-      // A cleaning run has no router status to derive from: it lasts as long as the request.
-      busyKind = clientBusy.kind
-    }
-  }
-  const busyModel = loadingModel || clientBusy?.model || null
+  const loadingModel = models.find(([, status]) => status === 'loading')?.[0] || strata.find(m => m.status === 'loading')?.id || null
+  const clientBusy = busyState || data.operation
+  const unloadingModel = models.find(([, status]) => status === 'unloading')?.[0]
+  const busyKind = clientBusy?.kind || (loadingModel ? 'loading' : unloadingModel ? 'unloading' : null)
+  const busyModel = clientBusy?.model || loadingModel || unloadingModel
 
   if (busyKind) {
-    const busyLabel = busyModel
-      ? `${t(`chip.${busyKind}`)} ${shortName(busyModel)}`
-      : t(`chip.${busyKind}`)
+    const percent = clientBusy?.percent ?? data.progress?.[busyModel]
+    const busyLabel = t(`chip.${busyKind}`) + (busyModel ? ' ' + shortName(busyModel) : '') +
+      (busyKind === 'loading' && Number.isFinite(percent) ? ' · ' + percent + '%' : '')
 
     return jsx(Tip, {
       label: t(`tip.${busyKind}`),
@@ -868,12 +845,12 @@ function EjectChip({ ctx }) {
 
   // Loaded: the chip ejects. Idle: it ALWAYS opens the model picker — never a blind
   // "mount the first one", so the choice of which model to pay VRAM for stays explicit.
-  if (loaded) {
+  if (resident.length === 1) {
     return jsx(Tip, {
       label: tipLabel,
       children: jsxs('button', {
         className: chipClass,
-        onClick: () => void ejectModel(ctx, active || null),
+        onClick: () => void ejectModel(ctx, active || null, data.resident?.[0]),
         type: 'button',
         children: chipBody
       })
@@ -889,18 +866,22 @@ function EjectChip({ ctx }) {
         side: 'top',
         sideOffset: 8,
         children: [
+          ...(data.resident || []).map(id => jsx(DropdownMenuItem, {
+            onSelect: () => void ejectModel(ctx, null, id),
+            children: ejectLabel + ' · llama.cpp · ' + shortName(id)
+          }, 'eject:' + id)),
           ...strata.map(m => jsx(DropdownMenuItem, {
             className: 'gap-2 rounded-none px-2.5 py-1.5 text-xs',
-            disabled: !m.exists || m.status === 'loading',
+            disabled: (!m.exists && m.status !== 'loaded') || m.status === 'loading' || (!!active && m.status !== 'loaded'),
             title: m.missing?.join(', ') || m.id,
-            onSelect: () => void mountModel(ctx, m.id, 'strata'),
+            onSelect: () => m.status === 'loaded' ? void ejectModel(ctx, m) : void mountModel(ctx, m.id, 'strata'),
             children: jsxs('span', {
               className: 'flex min-w-0 flex-col',
               children: [
                 jsx('span', { className: 'truncate', children: m.name }),
                 jsx('span', {
                   className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                  children: m.exists ? 'Strata' : 'Strata · ' + t('strata.missing')
+                  children: m.status === 'loaded' ? ejectLabel + ' · Strata' : m.exists ? 'Strata' : 'Strata · ' + t('strata.missing')
                 })
               ]
             })
@@ -919,7 +900,7 @@ function EjectChip({ ctx }) {
                 'no-models'
               )
             : null,
-          ...pickable
+          ...pickable.filter(([id]) => !resident.includes(id))
             .map(([id, status], index) => {
               const current = resident.includes(id)
 
@@ -1431,10 +1412,12 @@ function PluginSettings({ ctx }) {
   const scan = data?.scan || {}
   const scanReady = typeof scan.count === 'number'
   const request = useValue($busy)
-  const busy = request && Date.now() - request.at < 460_000 ? request : null
+  const busy = request || data?.operation
   const found = [
     ...(data?.strata || []).map(row => ({ ...row, runtime: 'strata' })),
-    ...(scan.entries || []).filter(row => row.exists !== false)
+    ...(scan.entries || []).filter(row => row.exists !== false).map(row => ({
+      ...row, status: data.models?.[row.id], staged: row.staged || row.id in (data.models || {})
+    }))
   ]
 
   const options = LANGUAGE_OPTIONS.map(option =>
@@ -1539,7 +1522,7 @@ function PluginSettings({ ctx }) {
                             jsx('span', { className: 'truncate text-[0.6875rem]', children: row.name || shortName(row.id) }),
                             jsx('span', {
                               className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                              children: row.runtime === 'strata' ? 'Strata' : modelMeta(row.id)
+                              children: row.runtime === 'strata' ? 'Strata' : ['llama.cpp', modelMeta(row.id), row.size_mb && gb(row.size_mb)].filter(Boolean).join(' · ')
                             })
                           ]
                         }),
@@ -1548,16 +1531,25 @@ function PluginSettings({ ctx }) {
                           className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
                           title: row.missing?.join(', ') || row.id,
                           disabled: (!row.exists && row.status !== 'loaded') || row.status === 'loading' ||
-                            busy?.kind === 'cleaning' || busy?.model === row.id ||
-                            (busy?.kind === 'unloading' && row.status === 'loaded') ||
+                            !!busy ||
                             (row.status !== 'loaded' && !!activeStrata(data)),
                           onClick: () => row.status === 'loaded'
                             ? void ejectModel(ctx, row)
                             : void mountModel(ctx, row.id, 'strata'),
-                          children: row.status === 'loaded' ? t('chip.eject')
+                          children: row.status === 'loaded' ? t(busy?.kind === 'unloading' && busy.model === row.id ? 'chip.unloading' : 'chip.eject')
                             : !row.exists ? t('strata.missing')
                             : row.status === 'loading' || busy?.model === row.id ? t('chip.loading')
                             : t('chip.mount')
+                        }) : row.staged ? jsx('button', {
+                          type: 'button',
+                          className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
+                          title: row.id,
+                          disabled: !!busy || ['loading', 'unloading'].includes(row.status),
+                          onClick: () => RESIDENT.has(row.status)
+                            ? void ejectModel(ctx, null, row.id)
+                            : void mountModel(ctx, row.id, 'llamacpp'),
+                          children: busy?.model === row.id ? t(`chip.${busy.kind}`)
+                            : RESIDENT.has(row.status) ? t('chip.eject') : t('chip.mount')
                         }) : jsx('span', {
                           className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
                           children: `${row.size_mb ? gb(row.size_mb) : '—'} · ${
