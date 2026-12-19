@@ -87,17 +87,20 @@ const MESSAGES = {
     'model.unstaged': 'on disk · no preset',
     'menu.empty': 'No model staged to mount',
     'gc.label': 'Clean VRAM',
-    'gc.hint': 'Unloads every local model, stops the vision sidecar and kills processes a previous gateway left behind. Frees VRAM and nothing else.',
-    'gc.run': 'Clean now',
+    'gc.deep': 'Deep Clean',
+    'gc.zombies': 'Clean Zombies',
+    'gc.cleanHint': 'Unload llama.cpp and Strata models',
+    'gc.deepHint': 'Unload models and stop registered helpers',
+    'gc.zombiesHint': 'Stop verified orphan helpers only',
+    'gc.preview': 'Checking targets…',
+    'gc.confirm': 'Confirm cleanup',
+    'gc.back': 'Back',
+    'gc.upgrade': 'Reload the Hermes gateway to enable safe cleanup.',
+    'gc.hint': 'Unload llama.cpp and Strata models. Deep Clean · Unload models and stop registered helpers. Clean Zombies · Stop verified orphan helpers only.',
+    'palette.gcDetail': 'Unload llama.cpp and Strata models',
     'palette.gc': 'Clean VRAM',
-    'palette.gcDetail': 'Unload local models, stop the sidecar, kill leftover processes',
     'toast.gcTitle': 'VRAM cleaning',
-    'toast.gcDone': (detail, freed) => `${detail}${freed ? ` · ${freed} freed` : ''}`,
-    'toast.gcModels': count => `${count} model${count === 1 ? '' : 's'} unloaded`,
     'toast.gcNone': 'Nothing to clean',
-    'toast.gcStale': 'The gateway is still running the previous plugin backend — restart it (hermes gateway restart) so Clean VRAM also unloads models and the sidecar',
-    'toast.gcProcs': count => `${count} leftover process${count === 1 ? '' : 'es'} killed`,
-    'toast.gcSidecar': 'vision sidecar stopped',
     'toast.stopTitle': 'Local runtime',
     'toast.stopped': 'llama.cpp engine stopped',
     'toast.stopFailed': 'Could not stop the engine',
@@ -185,17 +188,20 @@ const MESSAGES = {
     'model.unstaged': 'en disco · sin preset',
     'menu.empty': 'No hay modelo para montar',
     'gc.label': 'Limpiar VRAM',
-    'gc.hint': 'Descarga todos los modelos locales, detiene el sidecar de visión y mata los procesos que dejó un gateway anterior. Libera VRAM y nada más.',
-    'gc.run': 'Limpiar ahora',
+    'gc.deep': 'Limpieza profunda',
+    'gc.zombies': 'Limpiar huérfanos',
+    'gc.cleanHint': 'Descarga los modelos de llama.cpp y Strata',
+    'gc.deepHint': 'Descarga modelos y detiene auxiliares registrados',
+    'gc.zombiesHint': 'Detiene solo auxiliares huérfanos verificados',
+    'gc.preview': 'Comprobando procesos…',
+    'gc.confirm': 'Confirmar limpieza',
+    'gc.back': 'Volver',
+    'gc.upgrade': 'Reinicia el gateway de Hermes para activar la limpieza segura.',
+    'gc.hint': 'Descarga los modelos de llama.cpp y Strata. Limpieza profunda · Descarga modelos y detiene auxiliares registrados. Limpiar huérfanos · Detiene solo auxiliares huérfanos verificados.',
+    'palette.gcDetail': 'Descarga los modelos de llama.cpp y Strata',
     'palette.gc': 'Limpiar VRAM',
-    'palette.gcDetail': 'Descargar modelos, detener el sidecar y matar procesos huérfanos',
     'toast.gcTitle': 'Limpieza de VRAM',
-    'toast.gcDone': (detail, freed) => `${detail}${freed ? ` · ${freed} liberados` : ''}`,
-    'toast.gcModels': count => `${count} modelo${count === 1 ? '' : 's'} descargado${count === 1 ? '' : 's'}`,
     'toast.gcNone': 'No había nada que limpiar',
-    'toast.gcStale': 'El gateway sigue con el backend anterior del plugin — reinícialo (hermes gateway restart) para que Limpiar VRAM descargue también modelos y sidecar',
-    'toast.gcProcs': count => `${count} proceso${count === 1 ? '' : 's'} huérfano${count === 1 ? '' : 's'} eliminado${count === 1 ? '' : 's'}`,
-    'toast.gcSidecar': 'sidecar de visión detenido',
     'toast.stopTitle': 'Runtime local',
     'toast.stopped': 'Motor llama.cpp detenido',
     'toast.stopFailed': 'No se pudo detener el motor',
@@ -283,17 +289,20 @@ const MESSAGES = {
     'model.unstaged': 'ディスク上・プリセット無し',
     'menu.empty': '読み込めるモデルがありません',
     'gc.label': 'VRAM を掃除',
-    'gc.hint': 'ローカルモデルをすべて降ろし、ビジョン側のサイドカーを停止し、前のゲートウェイが残したプロセスを終了します。',
-    'gc.run': '今すぐ掃除',
+    'gc.deep': '詳細クリーニング',
+    'gc.zombies': '孤立プロセスを整理',
+    'gc.cleanHint': 'llama.cpp と Strata のモデルを解放',
+    'gc.deepHint': 'モデルを解放し登録済みの補助プロセスを停止',
+    'gc.zombiesHint': '孤立が確認された補助プロセスのみ停止',
+    'gc.preview': '確認中…',
+    'gc.confirm': '実行',
+    'gc.back': '戻る',
+    'gc.upgrade': 'Hermes ゲートウェイを再起動してください。',
+    'gc.hint': 'llama.cpp と Strata のモデルを解放. 詳細クリーニング · モデルを解放し登録済みの補助プロセスを停止. 孤立プロセスを整理 · 孤立が確認された補助プロセスのみ停止.',
+    'palette.gcDetail': 'llama.cpp と Strata のモデルを解放',
     'palette.gc': 'VRAM を掃除',
-    'palette.gcDetail': 'モデルを降ろし、サイドカーを停止し、残存プロセスを終了',
     'toast.gcTitle': 'VRAM 掃除',
-    'toast.gcDone': (detail, freed) => `${detail}${freed ? ` · ${freed} 解放` : ''}`,
-    'toast.gcModels': count => `${count} 件のモデルを降ろしました`,
     'toast.gcNone': '掃除するものはありません',
-    'toast.gcStale': 'ゲートウェイが旧バージョンのプラグイン処理のままです — `hermes gateway restart` で再起動すると、モデルとサイドカーも解放されます',
-    'toast.gcProcs': count => `${count} 件の残存プロセスを終了`,
-    'toast.gcSidecar': 'ビジョンサイドカーを停止',
     'toast.stopTitle': 'ローカルランタイム',
     'toast.stopped': 'llama.cpp エンジンを停止しました',
     'toast.stopFailed': 'エンジンを停止できませんでした',
@@ -380,17 +389,20 @@ const MESSAGES = {
     'model.unstaged': '磁盘上 · 无预设',
     'menu.empty': '没有可加载的模型',
     'gc.label': '清理显存',
-    'gc.hint': '卸载所有本地模型、停止视觉 sidecar，并结束上一个网关遗留的进程。',
-    'gc.run': '立即清理',
+    'gc.deep': '深度清理',
+    'gc.zombies': '清理孤立进程',
+    'gc.cleanHint': '卸载 llama.cpp 和 Strata 模型',
+    'gc.deepHint': '卸载模型并停止已注册的辅助进程',
+    'gc.zombiesHint': '只停止已确认的孤立辅助进程',
+    'gc.preview': '正在检查…',
+    'gc.confirm': '确认清理',
+    'gc.back': '返回',
+    'gc.upgrade': '请重启 Hermes 网关以启用安全清理。',
+    'gc.hint': '卸载 llama.cpp 和 Strata 模型. 深度清理 · 卸载模型并停止已注册的辅助进程. 清理孤立进程 · 只停止已确认的孤立辅助进程.',
+    'palette.gcDetail': '卸载 llama.cpp 和 Strata 模型',
     'palette.gc': '清理显存',
-    'palette.gcDetail': '卸载模型、停止 sidecar、结束遗留进程',
     'toast.gcTitle': '显存清理',
-    'toast.gcDone': (detail, freed) => `${detail}${freed ? ` · 释放 ${freed}` : ''}`,
-    'toast.gcModels': count => `已卸载 ${count} 个模型`,
     'toast.gcNone': '没有需要清理的内容',
-    'toast.gcStale': '网关仍在运行旧版插件后端 — 用 `hermes gateway restart` 重启后，清理显存即可同时卸载模型与 sidecar',
-    'toast.gcProcs': count => `已结束 ${count} 个遗留进程`,
-    'toast.gcSidecar': '已停止视觉 sidecar',
     'toast.stopTitle': '本地运行时',
     'toast.stopped': 'llama.cpp 引擎已停止',
     'toast.stopFailed': '无法停止引擎',
@@ -604,6 +616,7 @@ async function modelAction(ctx, path, body, kind) {
       if (result?.id !== id) throw new Error(result?.error || 'Local Eject · operation unavailable')
     }
     const t = makeT(ctx.i18n.t)
+    if (path === "/gc" && result?.mode && !result.pending) return result
     if (!result?.ok) {
       const message = result?.error === 'engine_not_running' ? t('toast.engineDown')
         : result?.error || t('toast.mountFailed')
@@ -626,41 +639,104 @@ async function ejectModel(ctx, strata = activeStrata(queryClient.getQueryData(ST
   }
 }
 
-async function cleanVram(ctx) {
+const $lastCleanup = atom(null)
+
+function cleanupNames(result, preview) {
+  const models = preview ? result.would_eject : result.ejected
+  const strata = preview ? result.strata?.loaded : result.strata?.unloaded_models
+  const helpers = preview ? result.auxiliaries : [...(result.stopped || []), ...(result.killed || [])]
+  return [
+    ...(models || []).map(name => 'llama.cpp · ' + name),
+    ...(strata || []).map(name => 'Strata · ' + name),
+    ...(helpers || []).map(row => row.role + ' (PID ' + row.pid + ')')
+  ]
+}
+
+async function cleanVram(ctx, mode = 'clean', plan) {
   const t = makeT(ctx.i18n.t)
-
   try {
-    const res = await modelAction(ctx, '/gc', { dry_run: false }, 'cleaning')
-
-    const freed =
-      typeof res?.vram_before_mb === 'number' && typeof res?.vram_after_mb === 'number'
-        ? gb(res.vram_before_mb - res.vram_after_mb)
-        : null
-    const parts = []
-
-    const count = (res?.ejected?.length || 0) + (res?.strata?.unloaded_models?.length || 0)
-    if (count) {
-      parts.push(t('toast.gcModels', count))
+    // Never send an execution request to a legacy /gc that kills by command line.
+    const state = queryClient.getQueryData(STATE_KEY) || await ctx.rest('/state', { timeoutMs: 30000 })
+    if (!state.gc_modes?.includes(mode)) throw new Error(t('gc.upgrade'))
+    const res = await modelAction(ctx, '/gc', { dry_run: false, mode, plan }, 'cleaning')
+    const names = cleanupNames(res, false)
+    const lines = names.map(name => '✓ ' + name)
+    if (names.length && Number.isFinite(res.vram_before_mb) && Number.isFinite(res.vram_after_mb)) {
+      const delta = res.vram_before_mb - res.vram_after_mb
+      lines.push('GPU 0 · ' + res.vram_before_mb + ' → ' + res.vram_after_mb + ' MiB' +
+        (delta > 0 ? ' (−' + delta + ' MiB)' : ''))
     }
-
-    if (res?.stopped?.length) {
-      parts.push(t('toast.gcSidecar'))
-    }
-
-    if (res?.killed?.length) {
-      parts.push(t('toast.gcProcs', res.killed.length))
-    }
-
+    if (res.error) lines.push(res.error)
+    if (!lines.length) lines.push(t('toast.gcNone'))
+    $lastCleanup.set(lines)
     host.notify({
-      durationMs: 6000,
-      kind: parts.length ? 'success' : 'info',
-      message: parts.length ? t('toast.gcDone', parts.join(' · '), freed) : t('toast.gcNone'),
-      title: t('toast.gcTitle')
+      durationMs: 8000, kind: !res.ok ? 'error' : names.length ? 'success' : 'info',
+      message: lines.join(' · '), title: t('toast.gcTitle')
     })
   } catch (err) {
+    $lastCleanup.set([String(err?.message || err)])
     host.notifyError(err)
   }
 }
+
+function CleanupControls({ ctx, t, menu = false }) {
+  const [preview, setPreview] = useState(null)
+  const [waiting, setWaiting] = useState(false)
+  const busy = useValue($busy)
+  const previous = useValue($lastCleanup)
+  const labels = { clean: t('gc.label'), deep: t('gc.deep'), zombies: t('gc.zombies') }
+  const check = async mode => {
+    setWaiting(true)
+    try {
+      const plan = await ctx.rest('/gc', { method: 'POST', body: { mode, dry_run: true }, timeoutMs: 30000 })
+      if (plan?.mode !== mode || !plan.plan) throw new Error(plan?.error || t('gc.upgrade'))
+      if (!plan.ok) throw new Error(plan.error)
+      setPreview(plan)
+    } catch (err) {
+      host.notifyError(err)
+    } finally {
+      setWaiting(false)
+    }
+  }
+  const button = (key, text, run, keep = false, hint = '') => {
+    const props = {
+      disabled: waiting || !!busy, title: hint || text,
+      className: 'flex w-full items-center gap-2 rounded-none px-2.5 py-1.5 text-xs text-(--ui-text-secondary) hover:bg-(--ui-control-active-background) disabled:opacity-50',
+      children: [
+        jsx(icons.Trash2, { 'aria-hidden': true, className: 'size-3.5 shrink-0' }, 'icon'),
+        jsx('span', { children: text }, 'text')
+      ]
+    }
+    return menu ? jsx(DropdownMenuItem, { ...props, onSelect: event => {
+      if (keep) event.preventDefault()
+      run()
+    } }, key) : jsx('button', { ...props, type: 'button', onClick: run }, key)
+  }
+  const names = preview ? cleanupNames(preview, true) : []
+  const details = preview ? [labels[preview.mode], ...(names.length ? names : [t('toast.gcNone')])]
+    : !menu ? previous : null
+  return jsxs('div', {
+    className: 'min-w-0 py-0.5',
+    children: [
+      ...(!preview ? Object.keys(labels).map(mode => button(mode,
+        labels[mode] + (mode === 'clean' ? '' : '…'),
+        () => mode === 'clean' ? void cleanVram(ctx) : void check(mode),
+        mode !== 'clean', t('gc.' + mode + 'Hint'))) : []),
+      waiting ? jsx('div', { className: 'px-2 py-1 text-xs', children: t('gc.preview') }) : null,
+      details ? jsx('div', {
+        role: 'status', className: 'dt-portal-scrollbar px-2.5 py-2 text-xs text-(--ui-text-secondary)',
+        style: { maxHeight: '20vh', overflowY: 'auto', overflowWrap: 'anywhere' },
+        children: details.map((line, i) => jsx('div', { children: line }, i))
+      }) : null,
+      preview && names.length > 0 ? button('apply', t('gc.confirm'), () => {
+        setPreview(null)
+        void cleanVram(ctx, preview.mode, preview.plan)
+      }) : null,
+      preview ? button('back', t('gc.back'), () => setPreview(null), true) : null
+    ]
+  })
+}
+
 
 async function refreshModels(ctx) {
   const t = makeT(ctx.i18n.t)
@@ -1059,22 +1135,7 @@ function EjectChip({ ctx }) {
             })
           ] : []),
           jsx(DropdownMenuSeparator, { className: 'mx-0' }, 'gc-sep'),
-          jsxs(
-            DropdownMenuItem,
-            {
-              className: 'gap-2 rounded-none px-2.5 py-1 text-xs text-(--ui-text-tertiary)',
-              onSelect: () => void cleanVram(ctx),
-              children: [
-                jsx('span', {
-                  'aria-hidden': true,
-                  className: 'grid size-4 shrink-0 place-items-center',
-                  children: jsx(icons.Trash2, { className: 'size-3', strokeWidth: 1.75 })
-                }),
-                jsx('span', { children: t('gc.label') })
-              ]
-            },
-            'gc'
-          )
+          jsx(CleanupControls, { ctx, t, menu: true })
         ]
       })
     ]
@@ -1701,13 +1762,7 @@ function PluginSettings({ ctx }) {
             className: 'max-w-md text-[0.6875rem] leading-relaxed text-(--ui-text-tertiary)',
             children: t('gc.hint')
           }),
-          jsx('button', {
-            className:
-              'w-fit rounded-md border border-(--border) px-2.5 py-1 text-[0.6875rem] text-(--ui-text-secondary) transition-colors hover:border-(--ui-text-quaternary) hover:text-(--ui-text-primary)',
-            onClick: () => void cleanVram(ctx),
-            type: 'button',
-            children: t('gc.run')
-          })
+          jsx(CleanupControls, { ctx, t })
         ]
       })
     ]
@@ -1814,7 +1869,7 @@ export default {
             detail: () => makeT(ctx.i18n.t)('palette.gcDetail'),
             detailVariant: 'state',
             id: `${PLUGIN_ID}.gc`,
-            keywords: ['zombie', 'gc', 'clean', 'orphan', 'vram', 'limpiar', 'huerfano', 'ゾンビ', '清理'],
+            keywords: ['gc', 'clean', 'vram', 'limpiar', 'ゾンビ', '清理'],
             label: t('palette.gc'),
             run: () => void cleanVram(ctx)
           },

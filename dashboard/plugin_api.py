@@ -21,11 +21,11 @@ import json
 import logging
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -389,8 +389,7 @@ def _vram() -> dict[str, int] | None:
 
 # ── Strata (a second, non-router runtime) ────────────────────
 # Strata serves its own model from :8080 and keeps no entry in server.json, so the
-# router helpers above never see it. It does expose /v1/unload and /metrics, which is
-# all a "free the card" action needs. Override the address with LOCAL_EJECT_STRATA_URL.
+# router helpers above never see it. Override the address with LOCAL_EJECT_STRATA_URL.
 
 _STRATA_URL = (os.environ.get("LOCAL_EJECT_STRATA_URL") or "http://127.0.0.1:8080").rstrip("/")
 
@@ -408,48 +407,40 @@ def _strata_call(path: str, payload: dict | None = None, timeout: float = 8) -> 
     return json.loads(raw) if raw.strip() else {}
 
 
-def strata_status() -> dict[str, Any]:
-    """What Strata says about itself, or `reachable: False`. Never raises."""
+def strata_status():
+    """Metrics are optional. A failed probe cannot confirm an unload."""
+    info = dict(url=_STRATA_URL, reachable=False, loaded=[], busy=False)
     try:
-        engine = (_strata_call("/metrics", timeout=4) or {}).get("engine") or {}
-        models = _strata_call("/v1/models", timeout=4) or {}
-        loaded = [
-            str(item.get("id"))
-            for item in models.get("data") or []
-            if item.get("owned_by") == "strata" and str((item.get("status") or {}).get("value")) == "loaded"
-        ]
-        return {
-            "reachable": True,
-            "url": _STRATA_URL,
-            "loaded": loaded,
-            "vram_free_mb": engine.get("vram_free_mib"),
-            "expert_cache_mb": engine.get("expert_cache_mib"),
-        }
-    except Exception as exc:  # noqa: BLE001 - a missing server is a normal state
-        return {"reachable": False, "url": _STRATA_URL, "error": str(exc)[:160]}
-
-
-def strata_unload(dry_run: bool = True) -> dict[str, Any]:
-    """Ask Strata to drop its model so a render can have the card.
-
-    `POST /v1/unload` waits for a running answer to finish (up to the timeout) and then
-    frees the VRAM; the next request reloads the model lazily.
-    """
-    info = strata_status()
-    info["dry_run"] = dry_run
-    info["unloaded"] = False
-    if not info["reachable"] or not info.get("loaded") or dry_run:
-        return info
-    try:
-        _strata_call("/v1/unload", {}, timeout=180)
-        info["unloaded_models"] = list(info.get("loaded") or [])
-        info["unloaded"] = True
-        info["loaded"] = []
-        logger.info("local-eject: gc unloaded Strata (%s)", _STRATA_URL)
-    except Exception as exc:  # noqa: BLE001
+        rows = _strata_call("/v1/models", timeout=4)["data"]
+        owned = [m for m in rows if m.get("owned_by") == "strata"]
+        states = {m["id"]: m["status"]["value"] for m in owned}
+        info.update(reachable=bool(owned),
+                    loaded=[m for m, s in states.items() if s in _RESIDENT],
+                    inactive=[m for m, s in states.items() if s in ("unloaded", "stopped")],
+                    busy=any(s in ("loading", "unloading") for s in states.values()))
+    except urllib.error.URLError as exc:
+        if not isinstance(getattr(exc, "reason", None), ConnectionRefusedError):
+            info["error"] = str(exc)[:160]
+    except Exception as exc:
         info["error"] = str(exc)[:160]
-        logger.warning("local-eject: gc could not unload Strata: %s", exc)
     return info
+
+
+def strata_unload(dry_run=True, expected=None):
+    info = strata_status()
+    if dry_run:
+        return info
+    if (not info["reachable"] or info["busy"] or info.get("error")
+            or (expected is not None and sorted(info["loaded"]) != expected)):
+        raise RuntimeError("Strata state changed or unavailable")
+    if not info["loaded"]:
+        return info
+    _strata_call("/v1/unload", {}, timeout=180)
+    after = strata_status()
+    if (not after["reachable"] or after["loaded"] or after["busy"] or after.get("error")
+            or not set(info["loaded"]).issubset(after.get("inactive", []))):
+        raise RuntimeError("Strata unload not confirmed")
+    return {**after, "unloaded": True, "unloaded_models": info["loaded"]}
 
 
 def _strata_cli(*args, timeout=20):
@@ -598,224 +589,184 @@ def _strata_action(body, eject=False, *, plan=None, require_stop=False):
 
 
 
-# ── zombie GC ────────────────────────────────────────────────
-#
-# Rules (deliberately conservative — this kills processes):
-#   * the router named by server.json and its children are NEVER touched;
-#   * a process younger than _GC_GRACE_S seconds is left alone: it may still be booting;
-#   * an orphaned llama-server (dead parent) is killed only when it is
-#     - a vision sidecar (`--mmproj`) from a previous gateway, or
-#     - a stalled router with no LISTENING port.
-# An orphan that still listens and is not a sidecar (e.g. the :8020 turn-taking
-# server) is reported but left alive: nobody can prove you are not using it.
-
-_GC_GRACE_S = float(os.environ.get("LOCAL_EJECT_GC_GRACE_S", "120"))
+# Only auxiliaries explicitly registered by their launcher are eligible.
+# Never infer ownership from a process name, model flag, port or a missing parent.
+_AUX_PREFIX = "local-eject:aux:"
+_GC_MODES = ("clean", "deep", "zombies")
+_GC_GRACE_S = max(0, float(os.environ.get("LOCAL_EJECT_GC_GRACE_S", "120")))
 
 
-def _port_of(cmdline: str) -> int | None:
-    """The `--port N` a llama-server was started with, if any."""
-    tokens = cmdline.split()
-    for index, token in enumerate(tokens):
-        if token == "--port" and index + 1 < len(tokens) and tokens[index + 1].isdigit():
-            return int(tokens[index + 1])
-        if token.startswith("--port=") and token.split("=", 1)[1].isdigit():
-            return int(token.split("=", 1)[1])
-    return None
+def _aux_entries():
+    from hermes_cli import process_identity as identity
+
+    # Let Hermes scope the ledger to this installation. Copy only identity
+    # fields into reports, never command lines or other launch parameters.
+    return [e for e in identity.ledger_entries(verified_only=True)
+            if isinstance(e.get("purpose"), str) and e["purpose"].startswith(_AUX_PREFIX)]
 
 
-def _bound(port: int | None) -> bool:
-    """True when something is LISTENING on that port.
+def _aux_process(entry, mode):
+    """Return a verified, eligible process or None. Uncertainty protects it."""
+    import psutil
+    from hermes_cli import process_identity as identity
 
-    Neither `netstat -ano` (reports pid 0 without elevation) nor
-    `psutil.net_connections()` (empty for other processes on Windows) can map a
-    port to a pid here, so probe the port the process itself declares.
-    """
-    if not port:
-        return False
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1.0):
-            return True
-    except OSError:
-        return False
+    pid = entry.get("pid")
+    parent = entry.get("spawner_pid")
+    created = entry.get("create_time")
+    born = entry.get("spawner_create")
+    if (not isinstance(pid, int) or pid <= 1 or pid == os.getpid()
+            or not isinstance(parent, int) or parent <= 1 or parent == pid
+            or not created or not born or not 0 < born <= created
+            or time.time() - created < _GC_GRACE_S
+            or not entry["purpose"].removeprefix(_AUX_PREFIX).strip()):
+        return None
+    orphan = identity.spawner_is_dead(entry)
+    if orphan is not (mode == "zombies"):
+        return None
+    proc = psutil.Process(pid)
+    if identity.process_birth(proc) != created or not proc.is_running():
+        return None
+    if not orphan or os.name == "nt":
+        if proc.ppid() != parent:
+            return None
+    if not orphan and identity.process_birth(psutil.Process(parent)) != born:
+        return None
+    if any(p.pid == pid for p in psutil.Process().parents()):
+        return None
+    router = int((_state() or {}).get("pid") or 0)
+    if router and (pid == router or any(p.pid == router for p in proc.parents())):
+        return None
+    return proc
 
 
-def _proc_rows() -> list[dict[str, Any]]:
+def _aux_plan(mode):
+    if mode == "clean":
+        return []
+    import psutil
+    rows = {}
+    for entry in _aux_entries():
+        try:
+            proc = _aux_process(entry, mode)
+            if proc is not None:
+                rows[proc.pid] = dict(pid=proc.pid, created=entry["create_time"],
+                                      owner=entry["spawner_pid"],
+                                      role=entry["purpose"][len(_AUX_PREFIX):])
+        except (psutil.Error, OSError, TypeError, ValueError):
+            continue
+    return sorted(rows.values(), key=lambda row: row["pid"])
+
+
+def _stop_aux(row, mode):
+    # Repeat identity and ownership checks immediately before signaling.
     import psutil
 
-    rows: list[dict[str, Any]] = []
-    for proc in psutil.process_iter(["pid", "name", "ppid", "create_time", "cmdline"]):
-        info = proc.info or {}
-        if str(info.get("name") or "").lower() != "llama-server.exe":
+    for entry in _aux_entries():
+        if (entry["pid"] != row["pid"] or entry.get("create_time") != row["created"]
+                or entry.get("spawner_pid") != row["owner"]
+                or entry.get("purpose") != _AUX_PREFIX + row["role"]):
             continue
-        cmdline = " ".join(info.get("cmdline") or [])
-        port = _port_of(cmdline)
-        rows.append(
-            {
-                "pid": int(info["pid"]),
-                "ppid": int(info.get("ppid") or 0),
-                "age_s": round(time.time() - float(info.get("create_time") or time.time()), 1),
-                "cmdline": cmdline,
-                "port": port,
-                "listening": _bound(port),
-            }
-        )
-    return rows
-
-
-def _gc_plan() -> dict[str, Any]:
-    """Classify every llama-server as keep-or-zombie without touching anything."""
-    import psutil
-
-    state = _state() or {}
-    router_pid = int(state.get("pid") or 0)
-    protected: set[int] = set()
-    if router_pid:
-        protected.add(router_pid)
+        proc = _aux_process(entry, mode)
+        if proc is None:
+            break
+        proc.terminate()
         try:
-            protected.update(child.pid for child in psutil.Process(router_pid).children(recursive=True))
-        except Exception:
-            pass
-
-    keep: list[dict[str, Any]] = []
-    zombies: list[dict[str, Any]] = []
-    for row in _proc_rows():
-        pid = row["pid"]
-        if pid in protected:
-            keep.append({**row, "reason": "router" if pid == router_pid else "model"})
-            continue
-        if row["age_s"] < _GC_GRACE_S:
-            keep.append({**row, "reason": "starting"})
-            continue
-        parent_alive = True
-        try:
-            psutil.Process(row["ppid"]) if row["ppid"] else None
-        except Exception:
-            parent_alive = False
-        if parent_alive:
-            keep.append({**row, "reason": "owned"})
-            continue
-        is_sidecar = "--mmproj" in row["cmdline"]
-        if is_sidecar:
-            zombies.append({**row, "reason": "orphan-sidecar"})
-        elif not row["listening"]:
-            zombies.append({**row, "reason": "orphan-no-endpoint"})
-        else:
-            keep.append({**row, "reason": "orphan-listening"})
-
-    stale_router = bool(router_pid) and all(k["pid"] != router_pid for k in keep)
-    return {
-        "keep": keep,
-        "zombies": zombies,
-        "stale_router": stale_router,
-        "router_pid": router_pid,
-    }
-
-
-def gc(dry_run: bool = True, include_sidecar: bool = True) -> dict[str, Any]:
-    """Free VRAM: unload every resident model, stop the vision sidecar, kill zombie processes.
-
-    The order matters: the sidecar and the models hold the VRAM, the orphans only hold it when
-    nothing else does, and the reported delta is measured after all of it.
-    """
-    import psutil
-
-    global _vram_cache
-
-    before = _vram()
-    plan = _gc_plan()
-    supervisor, models = _client()
-    models = models or {}
-    resident = [mid for mid, status in models.items() if status in _RESIDENT]
-    sidecar_pids = [
-        row["pid"] for row in _proc_rows()
-        if include_sidecar and "--mmproj" in row["cmdline"]
-        # A router child carries --mmproj too when the preset declares a projector (a local VLM
-        # served by the managed runtime). It is a model, not the 4B sidecar: ejecting it belongs
-        # to the graceful unload path below, never to a hard kill.
-        and row["ppid"] != plan["router_pid"]
-    ]
-
-    result: dict[str, Any] = {
-        "ok": True,
-        "dry_run": dry_run,
-        "router_pid": plan["router_pid"],
-        "would_eject": resident,
-        "would_stop": sidecar_pids,
-        "candidates": plan["zombies"],
-        "kept": plan["keep"],
-        "stale_router": plan["stale_router"],
-        "ejected": [],
-        "stopped": [],
-        "killed": [],
-        "strata": None,
-        "vram_before_mb": (before or {}).get("used_mb"),
-        "vram_after_mb": (before or {}).get("used_mb"),
-    }
-    if dry_run:
-        result["strata"] = strata_status()
-        return result
-
-    # 0. Strata, when it is the one holding the card (it is not a router child)
-    result["strata"] = strata_unload(dry_run=False)
-    if result["strata"].get("reachable") and result["strata"].get("error"):
-        result.update(ok=False, error=result["strata"]["error"])
-
-    # 1. the vision sidecar (a 4B + mmproj child of the gateway: ~3 GB that a render needs)
-    for pid in sidecar_pids:
-        try:
-            proc = psutil.Process(pid)
-            for child in proc.children(recursive=True):
-                child.kill()
-            proc.kill()
-            proc.wait(timeout=8)
-            result["stopped"].append(pid)
-            logger.info("local-eject: gc stopped the vision sidecar (pid %s)", pid)
-        except Exception as exc:
-            logger.warning("local-eject: gc could not stop the sidecar %s: %s", pid, exc)
-
-    # 2. every resident model
-    for model_id in resident:
-        try:
-            _unload(supervisor, model_id)
-            result["ejected"].append(model_id)
-            logger.info("local-eject: gc unloaded %s", model_id)
-        except Exception as exc:
-            result["ok"] = False
-            result.setdefault("failed", {})[model_id] = str(exc)[:240]
-            result["error"] = str(result["failed"])
-            logger.warning("local-eject: gc could not unload %s: %s", model_id, exc)
-
-    # 3. orphans left by a previous gateway
-    for zombie in plan["zombies"]:
-        try:
-            proc = psutil.Process(zombie["pid"])
-            for child in proc.children(recursive=True):
-                child.kill()
+            proc.wait(timeout=6)
+        except psutil.TimeoutExpired:
+            if mode != "zombies":
+                raise
+            proc = _aux_process(entry, mode)
+            if proc is None:
+                break
             proc.kill()
             proc.wait(timeout=5)
-            result["killed"].append({"pid": zombie["pid"], "reason": zombie["reason"]})
-            logger.info("local-eject: gc killed pid %s (%s)", zombie["pid"], zombie["reason"])
-        except Exception as exc:
-            logger.warning("local-eject: gc could not kill %s: %s", zombie["pid"], exc)
+        return
+    raise RuntimeError("Process changed or no longer eligible")
 
-    if result["stopped"] or result["ejected"] or result["killed"] or (result["strata"] or {}).get("unloaded"):
-        time.sleep(2)
-        with _vram_lock:
-            _vram_cache = (0.0, None)
-        after = _vram()
-        result["vram_after_mb"] = (after or {}).get("used_mb")
+
+def _fresh_vram():
+    global _vram_cache
+    with _vram_lock:
+        _vram_cache = (0.0, None)
+    return (_vram() or {}).get("used_mb")
+
+
+def _gc_execute(mode, dry_run, expected=None):
+    import hashlib
+
+    before = _fresh_vram()
+    failed = {}
+    result = dict(ok=True, mode=mode, dry_run=dry_run, ejected=[], stopped=[], killed=[],
+                  failed=failed, vram_before_mb=before, vram_after_mb=before)
+    try:
+        helpers = _aux_plan(mode)
+    except Exception as exc:
+        return {**result, "ok": False, "error": f"Cannot verify auxiliary registry: {exc}"}
+    models = {}
+    strata = {}
+    if mode != "zombies":
+        client, catalog = _client()
+        models = catalog or {}
+        strata = strata_status()
+        if catalog is None and _state():
+            failed["llama.cpp"] = "Cannot verify router status"
+        if strata.get("error"):
+            failed["Strata"] = strata["error"]
+        if any(s in ("loading", "unloading") for s in models.values()) or strata.get("busy"):
+            return {**result, "ok": False, "error": "Model transition in progress"}
+
+    resident = sorted(m for m, status in models.items() if status in _RESIDENT)
+    targets = dict(mode=mode, llama=resident, strata=sorted(strata.get("loaded", [])), helpers=helpers)
+    fingerprint = hashlib.sha256(json.dumps(targets, sort_keys=True).encode()).hexdigest()
+    result.update(plan=fingerprint, would_eject=resident, auxiliaries=helpers, strata=strata)
+    if expected is not None and expected != fingerprint:
+        return {**result, "ok": False, "error": "Cleanup targets changed. Preview again."}
+    if not dry_run:
+        if targets["strata"]:
+            try:
+                result["strata"] = strata_unload(False, targets["strata"])
+            except Exception as exc:
+                failed["Strata"] = str(exc)[:200]
+        for model in resident:
+            try:
+                _unload(client, model)
+                result["ejected"].append(model)
+            except Exception as exc:
+                failed["llama.cpp · " + model] = str(exc)[:200]
+        for row in helpers:
+            try:
+                _stop_aux(row, mode)
+                result["killed" if mode == "zombies" else "stopped"].append(row)
+            except Exception as exc:
+                failed[f"{row['role']} ({row['pid']})"] = str(exc)[:200]
+        if helpers or resident or targets["strata"]:
+            time.sleep(1)
+            result["vram_after_mb"] = _fresh_vram()
+    if failed:
+        result.update(ok=False, error=" · ".join(f"{k}: {v}" for k, v in failed.items()))
     return result
 
 
-# ── routes ───────────────────────────────────────────────────
+def gc(dry_run=True, include_sidecar=None, *, mode="clean", background=False, plan=None):
+    if mode not in _GC_MODES:
+        return {"ok": False, "error": "Unknown cleanup mode"}
+    if include_sidecar is False and mode != "clean":
+        return {"ok": False, "error": "Auxiliary cleanup disabled"}
+    if dry_run:
+        return _gc_execute(mode, True)
+    return _run_action("cleaning", {"background": background},
+                       lambda: _gc_execute(mode, False, plan))
 
 
 @router.post("/gc")
-def gc_route(body: dict | None = None) -> dict[str, Any]:
-    payload = body or {}
-    if payload.get("dry_run"):
-        return gc(True, bool(payload.get("include_sidecar", True)))
-    return _run_action("cleaning", payload, lambda: gc(False, bool(payload.get("include_sidecar", True))))
+def gc_route(body: dict | None = None):
+    body = body or {}
+    mode = body.get("mode", "clean")
+    preview = body.get("dry_run", False) is not False
+    if mode != "clean" and not preview and not body.get("plan"):
+        return {"ok": False, "error": "Preview this cleanup before applying it"}
+    return gc(dry_run=preview, mode=mode, plan=body.get("plan"),
+              include_sidecar=body.get("include_sidecar"), background=body.get("background"))
+
 
 
 @router.post("/discover")
@@ -836,6 +787,7 @@ def state() -> dict[str, Any]:
     result["resident"] = [m for m in result["resident"] if m not in live]
     result["strata"] = [dict(m, status=live.get(mid, "unloaded")) for mid, m in catalog.items()]
     job = operation()
+    result["gc_modes"] = list(_GC_MODES)
     result["operation_api"] = 1
     result["operation"] = job if job["pending"] else None
     result["enabled"] = bool(result["enabled"] or catalog or job["pending"] or scan["entries"])
