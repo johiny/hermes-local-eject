@@ -76,6 +76,13 @@ const MESSAGES = {
     'status.unloaded': 'unloaded',
     'status.unknown': 'unknown',
     'refresh.label': 'Refresh models',
+    'preset.remove': "Delete preset",
+    'preset.cancel': "Cancel",
+    'preset.warning': "Remove this llama.cpp preset for all agents? The GGUF file stays on disk. Hermes may regenerate the preset.",
+    'preset.done': "Preset deleted",
+    'preset.reload': "The router still needs to refresh its model list.",
+    'preset.idle': "Eject llama.cpp models first.",
+    'preset.missing': "Missing file",
     'refresh.hint': 'Scans Strata, presets.ini and local GGUF folders.',
     'refresh.done': count => `${count} local model${count === 1 ? '' : 's'} found`,
     'refresh.meta': (count, time) => `${count} found · scanned ${time}`,
@@ -177,6 +184,13 @@ const MESSAGES = {
     'status.unloaded': 'descargado',
     'status.unknown': 'desconocido',
     'refresh.label': 'Refrescar modelos',
+    'preset.remove': "Borrar preset",
+    'preset.cancel': "Cancelar",
+    'preset.warning': "¿Borrar este preset de llama.cpp para todos los agentes? El archivo GGUF se conserva. Hermes podría volver a generar el preset.",
+    'preset.done': "Preset borrado",
+    'preset.reload': "El servidor aún debe actualizar su lista de modelos.",
+    'preset.idle': "Expulsa primero los modelos de llama.cpp.",
+    'preset.missing': "Archivo ausente",
     'refresh.hint': 'Busca modelos en Strata, presets.ini y las carpetas de archivos GGUF.',
     'refresh.done': count => `${count} modelo${count === 1 ? '' : 's'} local${count === 1 ? '' : 'es'} encontrado${count === 1 ? '' : 's'}`,
     'refresh.meta': (count, time) => `${count} encontrados · escaneado ${time}`,
@@ -278,6 +292,13 @@ const MESSAGES = {
     'status.unloaded': '未読込',
     'status.unknown': '不明',
     'refresh.label': 'モデルを再スキャン',
+    'preset.remove': "プリセットを削除",
+    'preset.cancel': "キャンセル",
+    'preset.warning': "全エージェントの llama.cpp プリセットを削除しますか？ GGUF ファイルは保持されます。Hermes が再生成する場合があります。",
+    'preset.done': "プリセットを削除しました",
+    'preset.reload': "サーバーのモデル一覧を更新してください。",
+    'preset.idle': "先に llama.cpp モデルを解放してください。",
+    'preset.missing': "ファイルなし",
     'refresh.hint': 'Strata、presets.ini、ローカルの GGUF フォルダーを検索します。',
     'refresh.done': count => `${count} 件のローカルモデル`,
     'refresh.meta': (count, time) => `${count} 件 · 走査 ${time}`,
@@ -378,6 +399,13 @@ const MESSAGES = {
     'status.unloaded': '未加载',
     'status.unknown': '未知',
     'refresh.label': '重新扫描模型',
+    'preset.remove': "删除预设",
+    'preset.cancel': "取消",
+    'preset.warning': "删除所有智能体的此 llama.cpp 预设？GGUF 文件会保留。Hermes 可能会重新生成预设。",
+    'preset.done': "已删除预设",
+    'preset.reload': "服务器仍需刷新模型列表。",
+    'preset.idle': "请先卸载 llama.cpp 模型。",
+    'preset.missing': "文件缺失",
     'refresh.hint': '扫描 Strata、presets.ini 和本地 GGUF 文件夹。',
     'refresh.done': count => `发现 ${count} 个本地模型`,
     'refresh.meta': (count, time) => `${count} 个 · 扫描于 ${time}`,
@@ -853,6 +881,9 @@ function LocalCatalog({ ctx, data, t, multiple }) {
   for (const [id, file] of files) {
     if (id && !llama.has(id) && file.exists && file.staged !== false) llama.set(id, 'unloaded')
   }
+  for (const id of scan.unstaged || []) {
+    if (llama.get(id) === 'unloaded' || llama.get(id) === 'stopped') llama.delete(id)
+  }
   const groups = [
     ['Strata', (data.strata || []).map(m => ({
       id: m.id, name: m.name || m.id, runtime: 'strata', status: m.status,
@@ -1210,7 +1241,7 @@ function IconRow({ label, onChange, value }) {
             title: key,
             type: 'button',
             children: jsx(ICONS[key], { 'aria-hidden': true, className: 'size-4', strokeWidth: 1.75 })
-          })
+          }, key)
         )
       })
     ]
@@ -1561,6 +1592,51 @@ function HooksSection({ ctx, t }) {
   })
 }
 
+function DeletePreset({ ctx, row, t, disabled }) {
+  const [revision, setRevision] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const remove = async () => {
+    setSaving(true)
+    try {
+      const result = await ctx.rest('/presets/delete', {
+        method: 'POST', timeoutMs: 60000,
+        body: { model_id: row.id, revision, confirm: true }
+      })
+      if (!result?.ok) throw new Error(result?.error || t('refresh.stale'))
+      host.notify({ kind: result.reload_pending ? 'info' : 'success',
+        title: t('preset.done'), message: result.reload_pending ? t('preset.reload') : row.id })
+    } catch (err) {
+      host.notifyError(err)
+    } finally {
+      setSaving(false)
+      setRevision(null)
+      queryClient.invalidateQueries({ queryKey: STATE_KEY })
+    }
+  }
+  const style = 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-50'
+  return revision ? jsxs('div', {
+    className: 'basis-full rounded-md border border-(--border) p-2 text-xs',
+    children: [
+      jsx('div', { className: 'mb-2 break-all font-medium', children: row.id }),
+      jsx('p', { className: 'mb-2 text-(--ui-text-secondary)', children: t('preset.warning') }),
+      jsxs('div', { className: 'flex justify-end gap-2', children: [
+        jsx('button', { type: 'button', className: style, disabled: saving,
+          onClick: () => setRevision(null), children: t('preset.cancel') }),
+        jsx('button', { type: 'button', className: style + ' text-red-400', disabled: disabled || saving,
+          onClick: remove, children: saving ? '…' : t('preset.remove') })
+      ] })
+    ]
+  }) : jsx('button', {
+    type: 'button', disabled, title: t(disabled ? 'preset.idle' : 'preset.remove'),
+    'aria-label': t('preset.remove') + ' · ' + row.id,
+    className: 'shrink-0 rounded-md p-1.5 text-(--ui-text-tertiary) hover:text-red-400 disabled:opacity-40',
+    onClick: () => setRevision(row.revision),
+    children: jsx(icons.Trash2, { className: 'size-3.5', 'aria-hidden': true })
+  })
+}
+
+
+
 function PluginSettings({ ctx }) {
   const pluginT = usePluginI18n(PLUGIN_ID)
   const t = makeT(pluginT)
@@ -1583,8 +1659,8 @@ function PluginSettings({ ctx }) {
   const mountLabel = currentModels(data).length ? t('chip.switch') : t('chip.mount')
   const found = [
     ...(data?.strata || []).map(row => ({ ...row, runtime: 'strata' })),
-    ...(scan.entries || []).filter(row => row.exists !== false).map(row => ({
-      ...row, status: data.models?.[row.id], staged: row.staged || row.id in (data.models || {})
+    ...(scan.entries || []).filter(row => row.exists !== false || row.staged).map(row => ({
+      ...row, status: data.models?.[row.id], staged: row.staged || RESIDENT.has(data.models?.[row.id])
     }))
   ]
 
@@ -1693,10 +1769,10 @@ function PluginSettings({ ctx }) {
                   jsxs(
                     'div',
                     {
-                      className: 'flex items-baseline justify-between gap-3',
+                      className: 'flex flex-wrap items-center gap-1.5',
                       children: [
                         jsxs('span', {
-                          className: 'flex min-w-0 flex-col',
+                          className: 'flex min-w-0 flex-1 flex-col',
                           children: [
                             jsx('span', { className: 'truncate text-[0.6875rem]', children: row.name || shortName(row.id) }),
                             jsx('span', {
@@ -1719,7 +1795,7 @@ function PluginSettings({ ctx }) {
                             : !row.exists ? t('strata.missing')
                             : row.status === 'loading' || busy?.model === row.id ? t('chip.loading')
                             : mountLabel
-                        }) : row.staged ? jsx('button', {
+                        }) : row.exists === false && !RESIDENT.has(row.status) ? jsx('span', { children: t('preset.missing'), className: 'text-xs' }) : row.staged ? jsx('button', {
                           type: 'button',
                           className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
                           title: row.id,
@@ -1734,7 +1810,11 @@ function PluginSettings({ ctx }) {
                           children: `${row.size_mb ? gb(row.size_mb) : '—'} · ${
                             row.staged ? t('refresh.staged') : t('refresh.unstaged')
                           }`
-                        })
+                        }),
+                        row.revision && row.id !== '*' ? jsx(DeletePreset, {
+                          ctx, row, t, disabled: !!busy || !!data.resident?.length ||
+                            Object.values(data.models || {}).some(status => ['loading', 'unloading'].includes(status))
+                        }) : null
                       ]
                     },
                     `model-${row.id}-${index}`
