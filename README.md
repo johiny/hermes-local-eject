@@ -1,6 +1,6 @@
 # Local Eject for Hermes Desktop
 
-Load and eject local llama.cpp and Strata models from the status bar. Open **Local models**
+Click the status-bar arrow to open the model picker. The check mark identifies the current model. Select another model to release the current one and load your choice, or choose Eject to free memory without switching. If multiple models are loaded, eject one first. Open **Local models**
 in the plugin settings to refresh the catalog. Strata entries with missing files remain visible
 with their load button disabled.
 
@@ -186,7 +186,7 @@ The dashboard half is mounted by the host at `/api/plugins/local-eject/`:
 
 ### Tracking operations
 
-Send an explicit model ID with Mount. A model missing from the router will fail without
+Use POST `/switch` with `runtime`, `model_id`, and a `source` containing its own runtime and model ID. The operation validates the destination, checks that the selected source is still the only loaded model, then confirms ejection before loading. A failed load can leave the previous model unloaded. Send an explicit model ID with Mount. A model missing from the router will fail without
 loading a substitute. With `"background": true`, Mount, Eject and Clean VRAM return
 a pending ID. Poll `GET /operation?job_id=<id>` until `pending` is false. Check `ok`,
 `error` and, for partial ejections, `ejected` and `failed`. With no background flag,

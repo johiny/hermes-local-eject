@@ -139,3 +139,47 @@ assert m._claim() is None
         self.api._publish({"pending": True, "id": "interrupted"})
         self.assertFalse(self.api.operation()["pending"])
         self.assertFalse(self.api.operation()["ok"])
+
+    def test_switch_http_order(self):
+        srv = self.router()
+        srv.models["A"] = "loaded"
+        srv.go.set()
+        body = {"model_id": "B", "runtime": "llamacpp",
+                "source": {"model_id": "A", "runtime": "llamacpp"}}
+        with patch.object(self.api, "_strata_live", return_value={}):
+            result = self.api.switch_model(body)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["ejected"], ["A"])
+            self.assertEqual(result["mounted"], "B")
+            self.assertTrue(self.api.switch_model(body)["already"])
+        self.assertEqual(srv.calls, [("/models/unload", "A"), ("/models/load", "B")])
+
+    def test_switch_does_not_load_after_failed_eject(self):
+        srv = self.router()
+        srv.models["B"] = "loaded"
+        body = {"model_id": "A", "runtime": "llamacpp",
+                "source": {"model_id": "B", "runtime": "llamacpp"}}
+        with patch.object(self.api, "_strata_live", return_value={}):
+            self.assertFalse(self.api.switch_model(dict(body, model_id="missing"))["ok"])
+            self.assertFalse(self.api.switch_model(dict(body, source=dict(body["source"], model_id="C")))["ok"])
+            self.assertFalse(srv.calls)
+            self.assertFalse(self.api.switch_model(body)["ok"])
+            self.assertEqual(srv.calls, [("/models/unload", "B")])
+
+    def test_switch_between_engines(self):
+        srv = self.router()
+        srv.go.set()
+        srv.models["A"] = "loaded"
+        llama = {"model_id": "A", "runtime": "llamacpp"}
+        strata = {"model_id": "S", "runtime": "strata"}
+        def act(body, eject=False, **kwargs):
+            self.assertEqual(srv.models["A"], "unloaded")
+            srv.calls.append(("strata", "eject" if eject else "load"))
+            return {"ok": True, "ejected": ["S"]} if eject else {"ok": True, "mounted": "S"}
+        with patch.object(self.api, "_strata_live", side_effect=[{}, {"S": "loaded"}]), \
+             patch.object(self.api, "_plan_strata", return_value=["--profile", "test"]), \
+             patch.object(self.api, "_strata_action", side_effect=act):
+            self.assertTrue(self.api.switch_model(dict(strata, source=llama))["ok"])
+            self.assertTrue(self.api.switch_model(dict(llama, source=strata))["ok"])
+        self.assertEqual(srv.calls, [("/models/unload", "A"), ("strata", "load"),
+                                    ("strata", "eject"), ("/models/load", "A")])

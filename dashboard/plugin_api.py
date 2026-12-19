@@ -7,6 +7,7 @@ off. It runs inside the gateway process, so it reuses the supervisor Settings 鈫
 Routes (mounted at /api/plugins/local-eject/):
   GET  /state      -> {server, models, resident, vram}
   GET  /operation  -> current or recent result by job_id for background requests
+  POST /switch     -> validate target, eject the named source, then load under one lock
   POST /mount      -> {ok, mounted}; fires the `before_load` lifecycle hooks first
   POST /eject      -> {ok, ejected, vram_before_mb, vram_after_mb}
   POST /stop       -> {ok}
@@ -514,7 +515,7 @@ _runtime_root = _runtime_home()
 _owner_file = _runtime_root / "local-eject" / "strata-owner.json"
 
 
-def _start_strata(model):
+def _plan_strata(model):
     import hashlib
     rows = _strata_cli("models", "list")["models"]
     row = next((m for m in rows if m["id"] == model), None)
@@ -533,6 +534,11 @@ def _start_strata(model):
     if (plan["source_config"] != config or opts["host"] not in ("localhost", "127.0.0.1")
             or _STRATA_URL != f"http://{opts['host']}:{opts['port']}"):
         raise ValueError("Strata 路 revisa el perfil y LOCAL_EJECT_STRATA_URL")
+    return args
+
+
+def _start_strata(model, plan=None):
+    args = plan or _plan_strata(model)
     run = _strata_cli("runtime", "start", *args, "--wait", "300", timeout=350)
     owner = {k: run[k] for k in ("profile", "owner_id", "instance_id")}
     owner["model"] = model
@@ -547,7 +553,7 @@ def _start_strata(model):
         Path(tmp.name).unlink(missing_ok=True)
 
 
-def _strata_action(body, eject=False):
+def _strata_action(body, eject=False, *, plan=None, require_stop=False):
     model = body.get("model_id")
     if not _strata_lock.acquire(blocking=False):
         return {"ok": False, "error": "Strata 路 operaci贸n en curso"}
@@ -572,12 +578,14 @@ def _strata_action(body, eject=False):
                             "--wait", "120", timeout=140)
                 _owner_file.unlink(missing_ok=True)
             else:
+                if require_stop:
+                    raise RuntimeError("Stop the external Strata server before changing its model")
                 _strata_call("/v1/unload", {}, timeout=180)
             if _strata_live().get(model) == "loaded":
                 raise RuntimeError("Strata 路 el modelo sigue cargado")
             return {"ok": True, "ejected": [model], "runtime": "strata"}
         if not live:
-            _start_strata(model)
+            _start_strata(model, plan)
         elif live[model] != "loaded":
             _strata_call("/v1/load", {}, timeout=300)
         if _strata_live().get(model) != "loaded":
@@ -1050,7 +1058,7 @@ def _confirm(sup, model, loading):
         time.sleep(.4)
 
 
-def _mount_llama(target):
+def _prepare_llama(target):
     sup, models = _client()
     if models is None:
         if not _runtime_enabled():
@@ -1072,10 +1080,18 @@ def _mount_llama(target):
             raise RuntimeError("engine_not_running")
     if target not in models:
         raise RuntimeError(f"llama.cpp: {target} is not staged on the router")
-    if models[target] in _RESIDENT:
-        return {"ok": True, "already": True, "mounted": target}
     if any(s in ("loading", "unloading") for s in models.values()):
         raise RuntimeError("llama.cpp is already loading or unloading a model")
+    preset = _presets().get(target)
+    if preset and preset.get("path") and not Path(preset["path"]).is_file():
+        raise RuntimeError(f"llama.cpp: missing file for {target}")
+    return sup, models
+
+
+def _mount_llama(target):
+    sup, models = _prepare_llama(target)
+    if models[target] in _RESIDENT:
+        return {"ok": True, "already": True, "mounted": target}
     try:
         _hooks().run("before_load", target)
     except Exception:
@@ -1130,6 +1146,58 @@ def _eject_llama(wanted):
                 error=" 路 ".join(f"{m}: {e}" for m, e in failed.items()) or None,
                 vram_before_mb=(before or {}).get("used_mb"),
                 vram_after_mb=(after or {}).get("used_mb"))
+
+
+def _switch_model(body):
+    source = body["source"]
+    previous, target = source["model_id"], body["model_id"]
+    src, dest = source["runtime"], body["runtime"]
+    # Validate the destination before touching the model in use. Never infer
+    # the source from a later poll: another agent may have changed it.
+    plan = None
+    live = _strata_live()
+    if dest == "llamacpp":
+        _, models = _prepare_llama(target)
+    else:
+        _, models = _client()
+        if target not in live:
+            if live and src != "strata":
+                raise RuntimeError("Another Strata server is occupying the endpoint")
+            plan = _plan_strata(target)
+    models = models or {}
+    if any(s in ("loading", "unloading") for s in [*models.values(), *live.values()]):
+        raise RuntimeError("A model is already loading or unloading")
+    current = {("llamacpp", m) for m, status in models.items() if status in _RESIDENT}
+    current.update(("strata", m) for m, status in live.items() if status == "loaded")
+    if (dest, target) in current:
+        return {"ok": True, "already": True, "mounted": target}
+    if current != {(src, previous)}:
+        raise RuntimeError("The active model changed. Refresh the model list and try again.")
+
+    if src == "strata":
+        result = _strata_action(source, eject=True, require_stop=dest == "strata")
+    else:
+        result = _eject_llama(previous)
+    if not result.get("ok") or previous not in result.get("ejected", []):
+        raise RuntimeError(result.get("error") or f"Could not confirm ejection of {previous}")
+    try:
+        if dest == "strata":
+            result = _strata_action(body, plan=plan)
+        else:
+            result = _mount_llama(target)
+    except Exception as exc:
+        result = {"ok": False, "error": str(exc)[:400]}
+    return {**result, "ejected": [previous]}
+
+
+@router.post("/switch")
+def switch_model(body: dict | None = None):
+    body = body or {}
+    for item in (body, body.get("source")):
+        if (not isinstance(item, dict) or item.get("runtime") not in ("strata", "llamacpp")
+                or not isinstance(item.get("model_id"), str) or not item["model_id"].strip()):
+            return {"ok": False, "error": "Select a source and destination model"}
+    return _run_action("loading", body, lambda: _switch_model(body))
 
 
 @router.post("/eject")

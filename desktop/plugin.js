@@ -2,7 +2,7 @@
  * local-eject — status-bar chip to eject the local llama.cpp model.
  *
  * - Chip in the right status-bar cluster: shows the loaded model and, on
- *   click, POSTs /eject (the same path as Settings → Local models).
+ *   click, opens the picker. Ejection is an explicit menu action.
  * - ⌘K commands: "Eject local model" and "Stop llama.cpp server".
  * - Default keybind: mod+alt+e (rebindable in Settings → Keybinds).
  * - Settings ▸ Plugins ▸ Local Eject: language picker (Auto / English /
@@ -56,7 +56,9 @@ const MESSAGES = {
     'tip.loading': 'loading the model into VRAM…',
     'tip.unloading': 'freeing the model from VRAM…',
     'tip.cleaning': 'freeing models, the vision sidecar and leftover processes…',
-    'tip.loaded': (model, vram) => `${model} loaded${vram ? ` · VRAM ${vram}` : ''} — click to eject and free VRAM`,
+    'chip.switch': 'Switch',
+    'menu.multiple': 'Eject one model first',
+    'tip.loaded': (model, vram) => `${model} loaded${vram ? ` · VRAM ${vram}` : ''} — Select a model to switch or eject`,
     'tip.idle': 'no model loaded — click to mount one into VRAM',
     'tip.down': 'engine is off — click to start it and mount the model',
     'toast.title': 'Local model',
@@ -146,7 +148,9 @@ const MESSAGES = {
     'tip.loading': 'cargando el modelo a la VRAM…',
     'tip.unloading': 'liberando el modelo de la VRAM…',
     'tip.cleaning': 'liberando modelos, sidecar de visión y procesos huérfanos…',
-    'tip.loaded': (model, vram) => `${model} cargado${vram ? ` · VRAM ${vram}` : ''} — click para expulsar y liberar VRAM`,
+    'chip.switch': 'Cambiar',
+    'menu.multiple': 'Expulsa primero uno de los modelos',
+    'tip.loaded': (model, vram) => `${model} cargado${vram ? ` · VRAM ${vram}` : ''} — Elige otro modelo o expulsa el actual`,
     'tip.idle': 'sin modelo cargado — click para cargarlo en la VRAM',
     'tip.down': 'motor apagado — click para arrancarlo y cargar el modelo',
     'toast.title': 'Modelo local',
@@ -236,7 +240,9 @@ const MESSAGES = {
     'tip.loading': 'モデルを VRAM に読み込み中…',
     'tip.unloading': 'モデルを VRAM から解放中…',
     'tip.cleaning': 'モデル・ビジョンサイドカー・残存プロセスを解放中…',
-    'tip.loaded': (model, vram) => `${model} 読み込み済み${vram ? ` · VRAM ${vram}` : ''} — クリックで排出して VRAM を解放`,
+    'chip.switch': '切り替え',
+    'menu.multiple': '先にモデルを一つ排出してください',
+    'tip.loaded': (model, vram) => `${model} 読み込み済み${vram ? ` · VRAM ${vram}` : ''} — モデルを切り替え、または排出`,
     'tip.idle': 'モデル未読み込み — クリックで VRAM に読み込み',
     'tip.down': 'エンジン停止中 — クリックで起動してモデルを読み込み',
     'toast.title': 'ローカルモデル',
@@ -325,7 +331,9 @@ const MESSAGES = {
     'tip.loading': '正在将模型加载到显存…',
     'tip.unloading': '正在从显存中释放模型…',
     'tip.cleaning': '正在释放模型、视觉 sidecar 与遗留进程…',
-    'tip.loaded': (model, vram) => `${model} 已加载${vram ? ` · VRAM ${vram}` : ''} — 点击弹出并释放 VRAM`,
+    'chip.switch': '切换',
+    'menu.multiple': '请先弹出一个模型',
+    'tip.loaded': (model, vram) => `${model} 已加载${vram ? ` · VRAM ${vram}` : ''} — 选择其他模型或弹出当前模型`,
     'tip.idle': '未加载模型 — 点击加载到 VRAM',
     'tip.down': '引擎已停止 — 点击启动并加载模型',
     'toast.title': '本地模型',
@@ -686,10 +694,22 @@ async function selectInPicker(ctx, modelId, sid) {
   }
 }
 
-async function mountModel(ctx, modelId, runtime) {
+function currentModels(state) {
+  return [
+    ...(state?.resident || []).map(model_id => ({ runtime: 'llamacpp', model_id })),
+    ...(state?.strata || []).filter(m => m.status === 'loaded').map(m => ({ runtime: 'strata', model_id: m.id }))
+  ]
+}
+
+async function mountModel(ctx, modelId, runtime = 'llamacpp', state = queryClient.getQueryData(STATE_KEY)) {
   const sid = focusedChat()
   try {
-    const res = await modelAction(ctx, '/mount', { model_id: modelId, runtime }, 'loading')
+    const sources = currentModels(state)
+    if (sources.some(m => m.runtime === runtime && m.model_id === modelId)) return
+    if (sources.length > 1) throw new Error(makeT(ctx.i18n.t)('menu.multiple'))
+    const source = sources[0]
+    const res = await modelAction(ctx, source ? '/switch' : '/mount',
+      { model_id: modelId, runtime, source }, 'loading')
     if (res.pending !== false || res.mounted !== modelId) throw new Error(makeT(ctx.i18n.t)('toast.mountFailed'))
     if (runtime !== 'strata') await selectInPicker(ctx, modelId, sid)
   } catch (err) {
@@ -749,7 +769,8 @@ function EjectChip({ ctx }) {
   const model = active ? resident[0] : loaded ? shortName(resident[0]) : 'local'
   const idleLabel = ov.idleText?.trim() || t('chip.mount')
   const ejectLabel = ov.ejectText?.trim() || t('chip.eject')
-  const label = resident.length > 1 ? resident.length + ' · ' + ejectLabel : loaded ? `${model} · ${ejectLabel}` : idleLabel
+  const multiple = resident.length > 1
+  const label = loaded ? (multiple ? resident.length : model) + ' · ' + t('chip.switch') : idleLabel
   const StatusIcon = ICONS[loaded ? ov.loadedIcon : ov.idleIcon] || icons.ArrowUp
   const models = Object.entries(data.models || {})
   const scan = data.scan || {}
@@ -843,20 +864,6 @@ function EjectChip({ ctx }) {
     })
   ]
 
-  // Loaded: the chip ejects. Idle: it ALWAYS opens the model picker — never a blind
-  // "mount the first one", so the choice of which model to pay VRAM for stays explicit.
-  if (resident.length === 1) {
-    return jsx(Tip, {
-      label: tipLabel,
-      children: jsxs('button', {
-        className: chipClass,
-        onClick: () => void ejectModel(ctx, active || null, data.resident?.[0]),
-        type: 'button',
-        children: chipBody
-      })
-    })
-  }
-
   return jsxs(DropdownMenu, {
     children: [
       jsx(DropdownMenuTrigger, { className: cn(chipClass, 'data-[state=open]:text-(--ui-text-primary)'), children: chipBody }),
@@ -866,22 +873,19 @@ function EjectChip({ ctx }) {
         side: 'top',
         sideOffset: 8,
         children: [
-          ...(data.resident || []).map(id => jsx(DropdownMenuItem, {
-            onSelect: () => void ejectModel(ctx, null, id),
-            children: ejectLabel + ' · llama.cpp · ' + shortName(id)
-          }, 'eject:' + id)),
+          multiple ? jsx(DropdownMenuItem, { disabled: true, children: t('menu.multiple') }) : null,
           ...strata.map(m => jsx(DropdownMenuItem, {
             className: 'gap-2 rounded-none px-2.5 py-1.5 text-xs',
-            disabled: (!m.exists && m.status !== 'loaded') || m.status === 'loading' || (!!active && m.status !== 'loaded'),
+            disabled: multiple || !m.exists || m.status === 'loading' || m.status === 'loaded',
             title: m.missing?.join(', ') || m.id,
-            onSelect: () => m.status === 'loaded' ? void ejectModel(ctx, m) : void mountModel(ctx, m.id, 'strata'),
+            onSelect: () => void mountModel(ctx, m.id, 'strata', data),
             children: jsxs('span', {
               className: 'flex min-w-0 flex-col',
               children: [
                 jsx('span', { className: 'truncate', children: m.name }),
                 jsx('span', {
                   className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                  children: m.status === 'loaded' ? ejectLabel + ' · Strata' : m.exists ? 'Strata' : 'Strata · ' + t('strata.missing')
+                  children: m.status === 'loaded' ? '✓ Strata · ' + statusText(t, 'loaded') : m.exists ? 'Strata' : 'Strata · ' + t('strata.missing')
                 })
               ]
             })
@@ -900,7 +904,7 @@ function EjectChip({ ctx }) {
                 'no-models'
               )
             : null,
-          ...pickable.filter(([id]) => !resident.includes(id))
+          ...pickable
             .map(([id, status], index) => {
               const current = resident.includes(id)
 
@@ -908,8 +912,8 @@ function EjectChip({ ctx }) {
                 DropdownMenuItem,
                 {
                   className: 'gap-2 rounded-none px-2.5 py-1 text-xs',
-                  disabled: status === 'loading' || RESIDENT.has(status),
-                  onSelect: () => void mountModel(ctx, id),
+                  disabled: multiple || current || status === 'loading' || RESIDENT.has(status),
+                  onSelect: () => void mountModel(ctx, id, 'llamacpp', data),
                   children: [
                     jsx('span', {
                       'aria-hidden': true,
@@ -977,6 +981,18 @@ function EjectChip({ ctx }) {
                 )
               ]
             : []),
+          ...(loaded ? [
+            jsx(DropdownMenuSeparator, {}, 'eject-sep'),
+            ...currentModels(data).map(({ runtime, model_id }) => {
+              const row = runtime === 'strata' ? strata.find(m => m.id === model_id) : null
+              return jsx(DropdownMenuItem, {
+                className: 'gap-2 rounded-none px-2.5 py-1.5 text-xs',
+                title: model_id,
+                onSelect: () => void ejectModel(ctx, row, model_id),
+                children: ejectLabel + ' · ' + (row ? 'Strata · ' + row.name : 'llama.cpp · ' + shortName(model_id))
+              }, 'eject:' + runtime + ':' + model_id)
+            })
+          ] : []),
           jsx(DropdownMenuSeparator, { className: 'mx-0' }, 'gc-sep'),
           jsxs(
             DropdownMenuItem,
@@ -1413,6 +1429,7 @@ function PluginSettings({ ctx }) {
   const scanReady = typeof scan.count === 'number'
   const request = useValue($busy)
   const busy = request || data?.operation
+  const mountLabel = currentModels(data).length ? t('chip.switch') : t('chip.mount')
   const found = [
     ...(data?.strata || []).map(row => ({ ...row, runtime: 'strata' })),
     ...(scan.entries || []).filter(row => row.exists !== false).map(row => ({
@@ -1532,24 +1549,24 @@ function PluginSettings({ ctx }) {
                           title: row.missing?.join(', ') || row.id,
                           disabled: (!row.exists && row.status !== 'loaded') || row.status === 'loading' ||
                             !!busy ||
-                            (row.status !== 'loaded' && !!activeStrata(data)),
+                            (row.status !== 'loaded' && currentModels(data).length > 1),
                           onClick: () => row.status === 'loaded'
                             ? void ejectModel(ctx, row)
-                            : void mountModel(ctx, row.id, 'strata'),
+                            : void mountModel(ctx, row.id, 'strata', data),
                           children: row.status === 'loaded' ? t(busy?.kind === 'unloading' && busy.model === row.id ? 'chip.unloading' : 'chip.eject')
                             : !row.exists ? t('strata.missing')
                             : row.status === 'loading' || busy?.model === row.id ? t('chip.loading')
-                            : t('chip.mount')
+                            : mountLabel
                         }) : row.staged ? jsx('button', {
                           type: 'button',
                           className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
                           title: row.id,
-                          disabled: !!busy || ['loading', 'unloading'].includes(row.status),
+                          disabled: !!busy || ['loading', 'unloading'].includes(row.status) || (!RESIDENT.has(row.status) && currentModels(data).length > 1),
                           onClick: () => RESIDENT.has(row.status)
                             ? void ejectModel(ctx, null, row.id)
-                            : void mountModel(ctx, row.id, 'llamacpp'),
+                            : void mountModel(ctx, row.id, 'llamacpp', data),
                           children: busy?.model === row.id ? t(`chip.${busy.kind}`)
-                            : RESIDENT.has(row.status) ? t('chip.eject') : t('chip.mount')
+                            : RESIDENT.has(row.status) ? t('chip.eject') : mountLabel
                         }) : jsx('span', {
                           className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
                           children: `${row.size_mb ? gb(row.size_mb) : '—'} · ${

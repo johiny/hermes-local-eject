@@ -59,10 +59,27 @@ async function test() {
   assert.equal(changes[0].value,'A --provider llamacpp')
   data.resident=['A']
   data.models.A='loaded'
+  data.models.C='unloaded'
+  const single=nodes(env.EjectChip({ctx}))
+  assert(single.some(n=>n?.type==='DropdownMenuTrigger'))
+  assert(single.includes('Eject · llama.cpp · A'))
+  const row=id=>single.find(n=>n?.type==='DropdownMenuItem' && nodes(n).includes(id))
+  assert(row('A').disabled)
+  const requests=[]
+  ctx.rest=async (url,opts)=>{
+    requests.push([url,opts.body])
+    return {ok:true,pending:false,mounted:'C'}
+  }
+  row('C').onSelect()
+  await new Promise(setImmediate)
+  assert.equal(requests.length,1)
+  assert.equal(requests[0][0],'/switch')
+  assert.equal(requests[0][1].source.model_id,'A')
+  assert.equal(requests[0][1].model_id,'C')
   data.strata=[{id:'S',name:'S',status:'loaded',exists:true}]
   const both=nodes(env.EjectChip({ctx}))
   assert(both.includes('Eject · llama.cpp · A'))
-  assert(both.includes('Eject · Strata'))
-  console.log('PASS: progress, unconfigured GGUF, failed load, chat switch, picker, dual residency')
+  assert(both.includes('Eject · Strata · S'))
+  console.log('PASS: progress, unconfigured GGUF, failed load, chat switch, picker, dual residency, switch menu')
 }
 test().catch(e=>{console.error(e);process.exitCode=1})
