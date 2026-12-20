@@ -79,7 +79,9 @@ Local Eject reads model paths, checks GPU memory, polls local servers and can st
 
 **Automatic recovery.** When the local runtime is enabled, a long-running Hermes host checks llama.cpp health every 30 seconds. After two consecutive misses it asks Hermes to recover the router. This can restart it after a manual stop. Set `HERMES_NO_LOCAL_RUNTIME_BOOT=1` before starting each host to disable the plugin's background startup and recovery. Explicit Mount can still start an enabled runtime.
 
-**CLI environment.** The Strata CLI and GPU utilities such as `nvidia-smi` run as the Hermes host user and inherit its environment, including any secrets present there. Use trusted executables and keep unrelated credentials out of that environment. On Windows the bundled Strata Python runs with `-E`, which ignores Python configuration variables but does not clear the environment.
+**CLI environment.** Local Eject gives each command a fresh environment. `nvidia-smi` gets temporary directory paths and, on Windows, system paths. Strata also gets selected paths for executables, user files and configuration, locale settings, GPU selection and component policy. The exact list lives in `_cli_env` in [the dashboard backend](dashboard/plugin_api.py).
+
+API keys, tokens, proxy credentials and Python import overrides are excluded. If your Strata setup depends on a custom environment variable, check that list before launching. Both tools still run as your user and can read files accessible to that account. Use trusted executables and configuration files.
 
 ## For folks who like to tinker
 

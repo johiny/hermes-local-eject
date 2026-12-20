@@ -260,6 +260,28 @@ def discover(force: bool = False) -> dict[str, Any]:
         return payload
 
 
+def _cli_env(*, strata=False):
+    """Build a fresh child environment. Never forward arbitrary prefixes."""
+    names = ("TEMP", "TMP", "TMPDIR")
+    if os.name == "nt":
+        # NVML on Windows can fail to initialize without ProgramFiles.
+        names += ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMFILES")
+    if strata:
+        names += (
+            "PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE",
+            "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+            "XDG_RUNTIME_DIR", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER",
+            "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES",
+            "STRATA_INSTALL_DIR", "STRATA_COMPONENTS_DIR", "STRATA_SETTINGS_FILE",
+            "STRATA_PROFILE_DIR", "STRATA_RUNTIME_DIR", "STRATA_PRESET_DIR",
+            "STRATA_TUNE_DIR", "STRATA_REQUIRE_SIGNED_COMPONENTS", "STRATA_NO_ACQUIRE",
+        )
+        if os.name == "nt":
+            names += ("USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA",
+                      "PROGRAMFILES(X86)", "PATHEXT")
+    return {key: os.environ[key] for key in names if key in os.environ}
+
+
 def _vram() -> dict[str, int] | None:
     """GPU memory used/total via nvidia-smi (cached: the chip polls this)."""
     global _vram_cache
@@ -274,6 +296,7 @@ def _vram() -> dict[str, int] | None:
         try:
             out = subprocess.run(  # noqa: S603 - fixed argv, no shell
                 [exe, "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                env=_cli_env(), stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -348,7 +371,7 @@ def strata_unload(dry_run=True, expected=None):
 def _strata_cli(*args, timeout=20):
     root = Path(os.environ.get("LOCALAPPDATA", "")) / "Strata" / "terminal" / "current"
     exe = root / "python" / "python.exe"
-    if os.name == "nt" and exe.is_file():
+    if os.name == "nt" and root.is_absolute() and exe.is_file():
         command = [str(exe), "-E", "-s", "-X", "utf8", str(root / "strata.py")]
     elif os.name != "nt" and (tool := shutil.which("strata")):
         command = [tool]
@@ -356,6 +379,7 @@ def _strata_cli(*args, timeout=20):
         raise RuntimeError("Strata CLI unavailable")
     result = subprocess.run(
         [*command, *args, "--json"], capture_output=True, stdin=subprocess.DEVNULL,
+        env=_cli_env(strata=True),
         timeout=timeout, encoding="utf-8", errors="replace",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
