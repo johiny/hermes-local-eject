@@ -4,9 +4,8 @@ Three jobs, all about the same 24 GB of VRAM:
 
 - **Free it**: `dashboard/plugin_api.py` backs the status-bar chip (`/api/plugins/local-eject/`) and
   `vram_gc.py` is the CLI for the same reaping rules.
-- **Keep the engine alive**: `runtime_boot.py` boots the llama.cpp router with the host and respawns
-  it when the process that owned it dies. Without it the chip offered "Mount" over a `server.json`
-  pointing at a dead PID.
+- **Start the engine**: `runtime_boot.py` starts an enabled llama.cpp runtime with the host.
+  Automatic recovery requires explicit opt-in.
 - **Hand the GPU over**: `lifecycle_hooks.py` runs user-defined HTTP calls before a load and after a
   load/unload, so an image model (ComfyUI) can release VRAM before a video model takes it.
 """

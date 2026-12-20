@@ -77,7 +77,11 @@ You can use any app with an HTTP endpoint. Click **+ Add hook** to set the URL, 
 
 Local Eject reads model paths, checks GPU memory, polls local servers and can start or stop runtimes. Hooks send HTTP requests to the addresses you configure. The first Strata launch can create a persistent `hermes-*` profile. Local Eject saves the IDs it needs to recognize that server in `local-eject/strata-owner.json` under the default Hermes root.
 
-**Automatic recovery.** When the local runtime is enabled, a long-running Hermes host checks llama.cpp health every 30 seconds. After two consecutive misses it asks Hermes to recover the router. This can restart it after a manual stop. Set `HERMES_NO_LOCAL_RUNTIME_BOOT=1` before starting each host to disable the plugin's background startup and recovery. Explicit Mount can still start an enabled runtime.
+**Automatic recovery is off by default.** Local Eject can still start an enabled llama.cpp runtime when Hermes starts or when you click **Mount**. If you stop the server, the plugin won't periodically try to bring it back.
+
+Want it to come back after a crash? Set `LOCAL_EJECT_AUTO_RECOVERY=1` before starting the Hermes host. Local Eject will check the router every 30 seconds and request recovery after two consecutive failures. This can also undo a manual stop. To turn recovery off again, remove the variable or set it to `0`, then restart the host.
+
+Upgrading from a version with recovery enabled? Fully restart Hermes Desktop and the gateway once. Reloading the plugin alone can leave the previous recovery thread running.
 
 **CLI environment.** Local Eject gives each command a fresh environment. `nvidia-smi` gets temporary directory paths and, on Windows, system paths. Strata also gets selected paths for executables, user files and configuration, locale settings, GPU selection and component policy. The exact list lives in `_cli_env` in [the dashboard backend](dashboard/plugin_api.py).
 
@@ -138,7 +142,7 @@ curl -s -X POST http://127.0.0.1:8642/api/plugins/local-eject/hooks/run \
 
 Hermes can start the llama.cpp router from a short-lived Desktop process. When that process exits, the router can go with it, leaving a stale PID in `server.json`. That's how you end up staring at **Mount** with nothing listening on the other end.
 
-Hermes handles router reuse. Only a long-lived Hermes host (`gateway run`, `dashboard`, `serve` or `web`) starts a replacement. It checks `/health` every 30 seconds and tries to recover after two consecutive misses. This relies on Hermes internals, so changes to Hermes can affect recovery.
+Hermes handles router reuse. Only a long-lived Hermes host (`gateway run`, `dashboard`, `serve` or `web`) with recovery enabled runs the periodic `/health` check. This relies on Hermes internals, so changes to Hermes can affect recovery.
 
 With `--models-autoload`, sending a message can bring an ejected model right back. With `models_max: 1`, the router keeps one model warm at a time.
 
@@ -158,7 +162,8 @@ After a successful llama.cpp mount, the picker uses the focused session's `confi
 
 | variable | effect |
 |---|---|
-| `HERMES_NO_LOCAL_RUNTIME_BOOT=1` | disables both boot and healing for this process |
+| `LOCAL_EJECT_AUTO_RECOVERY=1` | Enables periodic llama.cpp recovery for this host. Off by default. |
+| `HERMES_NO_LOCAL_RUNTIME_BOOT=1` | Disables background startup and recovery even if recovery was enabled. Explicit Mount still works for an enabled runtime. |
 | `HERMES_NO_LOCAL_RUNTIME_PRELOAD=1` | reserved (no preload code ships today) |
 | `HERMES_LOCAL_EJECT_NATIVE=0` | disables the `pre_api_request` leg only: hooks fire from the chip's Mount, never from a native/CLI/cron load |
 | `LOCAL_EJECT_STRATA_URL` | address of a Strata server to free in the same pass (default `http://127.0.0.1:8080`) |

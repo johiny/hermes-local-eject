@@ -15,11 +15,11 @@ Strategy, entirely on the official plugin surface (plugin modules are imported w
 1. **Boot** (`ensure_local_runtime`): idempotent and adopting — it no-ops when a router is already up.
 2. **Short-host guard**: a one-shot process must not spawn the router (it would drag it down on
    exit); it only adopts.
-3. **Self-healing**: on long-lived hosts (gateway/dashboard/serve) a loop polls `/health` every
+3. **Optional recovery**: with LOCAL_EJECT_AUTO_RECOVERY=1, long-lived hosts poll `/health` every
    30 s; when the router is gone it calls `ensure_local_runtime` again, which creates the supervisor
    in **that** host — so the owner becomes the process that actually lives.
 
-Disable with `HERMES_NO_LOCAL_RUNTIME_BOOT=1`.
+Recovery defaults to off. HERMES_NO_LOCAL_RUNTIME_BOOT=1 disables both jobs.
 """
 
 from __future__ import annotations
@@ -181,7 +181,8 @@ def start_once() -> None:
     try:
         if not _loop_running("local-runtime-boot"):
             threading.Thread(target=_boot, name="local-runtime-boot", daemon=True).start()
-        if _long_lived_host() and not _loop_running("local-runtime-heal"):
+        if (os.environ.get("LOCAL_EJECT_AUTO_RECOVERY") == "1"
+                and _long_lived_host() and not _loop_running("local-runtime-heal")):
             threading.Thread(target=_heal_loop, name="local-runtime-heal", daemon=True).start()
     except Exception as exc:  # noqa: BLE001
         logger.warning("runtime_boot: could not start the threads: %s", exc)
