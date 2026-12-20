@@ -1,5 +1,6 @@
 """Exercise actual HTTP requests without touching the user's model server."""
 import json
+import urllib.request
 import subprocess
 import sys
 import tempfile
@@ -59,7 +60,26 @@ class Actions(unittest.TestCase):
         srv.models = {"A": "unloaded", "B": "unloaded"}
         srv.calls = []
         srv.waiting, srv.go = threading.Event(), threading.Event()
-        self.api._router_base = lambda: "http://127.0.0.1:" + str(srv.server_port)
+        # Provide a supervisor-shaped test client backed by our loopback fixture.
+        base = "http://127.0.0.1:" + str(srv.server_port)
+
+        class TestSupervisor:
+            def models(self, timeout_s):
+                with urllib.request.urlopen(base + "/models", timeout=timeout_s) as response:
+                    return {m["id"]: m["status"]["value"] for m in json.load(response)["data"]}
+
+            def load_model(self, target, timeout_s):
+                self.send("/models/load", target, timeout_s)
+
+            def unload_model(self, target):
+                self.send("/models/unload", target, 5)
+
+            def send(self, path, target, timeout):
+                body = json.dumps({"model": target}).encode()
+                with urllib.request.urlopen(base + path, body, timeout=timeout) as response:
+                    response.read()
+
+        self.api._supervisor.return_value = TestSupervisor()
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
@@ -139,6 +159,22 @@ assert m._claim() is None
         self.api._publish({"pending": True, "id": "interrupted"})
         self.assertFalse(self.api.operation()["pending"])
         self.assertFalse(self.api.operation()["ok"])
+
+    def test_unavailable_supervisor_preserves_strata(self):
+        from hermes_cli.local_runtime import bootstrap
+        self.api._state.return_value = {"unverified": True}
+        with patch.object(bootstrap, "ensure_local_runtime") as boot, \
+             patch.object(self.api, "_strata_live", return_value={"S": "loaded"}), \
+             patch.object(self.api, "_strata_action") as change, \
+             patch("urllib.request.urlopen") as request:
+            result = self.api.switch_model({"runtime": "llamacpp", "model_id": "A",
+                                            "source": {"runtime": "strata", "model_id": "S"}})
+            self.assertFalse(result["ok"])
+            self.assertIn("supervisor", result["error"])
+            self.assertFalse(self.api._stop()["ok"])
+            boot.assert_not_called()
+            change.assert_not_called()
+            request.assert_not_called()
 
     def test_switch_http_order(self):
         srv = self.router()

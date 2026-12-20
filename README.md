@@ -33,6 +33,8 @@ Local Eject checks the destination, unloads the current model, then loads your p
 - **llama.cpp** also selects the model in the chat you started from, as long as you're still there when it finishes loading. If you hop to another chat, Local Eject leaves that chat alone. Your profile default stays the same.
 - **Strata** starts the server if needed and leaves your chat provider alone. Eject stops a server that Local Eject started and can still identify. If you started the server yourself, Eject asks it to unload the model and leaves the server running.
 
+**When another process owns llama.cpp:** Local Eject uses the supervisor provided by Hermes in the current process. If that handle is missing, the picker may still show presets, but it cannot confirm loaded models, run residency hooks or control the other host's router. Use the owning host's Local Models controls. Strata works independently. We're tracking [cross-process support](https://github.com/NousResearch/hermes-agent/issues/173427).
+
 ### Does this work across agents?
 
 Yes. Chats using the same runtime share the models in VRAM. **Ejecting a model can affect another chat using it.** Each profile keeps its own hook settings.
@@ -74,6 +76,10 @@ You can use any app with an HTTP endpoint. Click **+ Add hook** to set the URL, 
 ## What runs on your machine?
 
 Local Eject reads model paths, checks GPU memory, polls local servers and can start or stop runtimes. Hooks send HTTP requests to the addresses you configure. The first Strata launch can create a persistent `hermes-*` profile. Local Eject saves the IDs it needs to recognize that server in `local-eject/strata-owner.json` under the default Hermes root.
+
+**Automatic recovery.** When the local runtime is enabled, a long-running Hermes host checks llama.cpp health every 30 seconds. After two consecutive misses it asks Hermes to recover the router. This can restart it after a manual stop. Set `HERMES_NO_LOCAL_RUNTIME_BOOT=1` before starting each host to disable the plugin's background startup and recovery. Explicit Mount can still start an enabled runtime.
+
+**CLI environment.** The Strata CLI and GPU utilities such as `nvidia-smi` run as the Hermes host user and inherit its environment, including any secrets present there. Use trusted executables and keep unrelated credentials out of that environment. On Windows the bundled Strata Python runs with `-E`, which ignores Python configuration variables but does not clear the environment.
 
 ## For folks who like to tinker
 
@@ -130,15 +136,15 @@ curl -s -X POST http://127.0.0.1:8642/api/plugins/local-eject/hooks/run \
 
 Hermes can start the llama.cpp router from a short-lived Desktop process. When that process exits, the router can go with it, leaving a stale PID in `server.json`. That's how you end up staring at **Mount** with nothing listening on the other end.
 
-Local Eject reuses a running router. Only a long-lived Hermes host (`gateway run`, `dashboard`, `serve` or `web`) starts a replacement. It checks `/health` every 30 seconds and tries to recover after two consecutive misses. This relies on Hermes internals, so changes to Hermes can affect recovery.
+Hermes handles router reuse. Only a long-lived Hermes host (`gateway run`, `dashboard`, `serve` or `web`) starts a replacement. It checks `/health` every 30 seconds and tries to recover after two consecutive misses. This relies on Hermes internals, so changes to Hermes can affect recovery.
 
 With `--models-autoload`, sending a message can bring an ejected model right back. With `models_max: 1`, the router keeps one model warm at a time.
 
-**Mount** calls `before_load` directly. For the native picker, CLI, cron and subagents, `native_load.py` uses the Hermes `pre_api_request` hook so the first request can wait for VRAM. The watcher polls `/models` for both `after_*` events.
+**Mount** calls `before_load` directly. For the native picker, CLI, cron and subagents, `native_load.py` uses the Hermes `pre_api_request` hook so the first request can wait for VRAM. The watcher polls the supervisor for both `after_*` events.
 
 | property | value |
 |---|---|
-| gate | `provider` ∈ {`llamacpp`, `llama.cpp`, `llama-cpp`, `local`}, or a loopback `base_url` on the managed router's port (`server.json`, else `local_runtime.port`). LM Studio and other local engines are out of scope |
+| gate | `provider` ∈ {`llamacpp`, `llama.cpp`, `llama-cpp`, `local`}, or a loopback `base_url` on the managed router's port (supervisor, else `local_runtime.port`). LM Studio and other local engines are out of scope |
 | budget | 25 s inside the callback (the host abandons hook callbacks after 30 s) |
 | one shot | remembered per model for 120 s, re-armed as soon as the router reports it resident — retries, tool-loop iterations and post-compression re-sends do not re-free |
 | skipped when | the router already reports `loading` (freeing VRAM mid-allocation cannot help), the catalog is unreadable, or the request is remote |

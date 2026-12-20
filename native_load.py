@@ -22,7 +22,7 @@ Contract:
   tool-loop iteration, post-compression re-sends). A firing is remembered per model for
   `THROTTLE_S` and cleared as soon as the router reports the model resident.
 - **Managed router only.** `provider` in `LOCAL_PROVIDERS`, or a loopback `base_url` on the managed
-  router's port (server.json, else `local_runtime.port`). A different local engine (LM Studio and
+  router's port (supervisor, else `local_runtime.port`). A different local engine (LM Studio and
   friends) is deliberately out of scope.
 - **`after_load` / `after_unload` are untouched**: the residency watcher in `lifecycle_hooks.py`
   polls `/models`, so it observes native loads exactly like the chip's.
@@ -33,7 +33,6 @@ Disable with `HERMES_LOCAL_EJECT_NATIVE=0`.
 from __future__ import annotations
 
 import importlib.util
-import json
 import logging
 import os
 import pathlib
@@ -41,7 +40,6 @@ import sys
 import threading
 import time
 import urllib.parse
-import urllib.request
 
 logger = logging.getLogger("local_eject.native_load")
 
@@ -57,22 +55,6 @@ _lock = threading.Lock()
 _fired: dict[str, float] = {}
 _status_cache: tuple[float, dict[str, str] | None] = (0.0, None)
 _stats: dict = {"fired": 0, "skipped": 0, "errors": 0, "last": None}
-
-def _profile_home():
-    import pathlib
-    try:
-        from hermes_constants import get_hermes_home
-        return get_hermes_home()
-    except ImportError:
-        import os
-        if os.getenv("HERMES_HOME"):
-            return pathlib.Path(os.environ["HERMES_HOME"])
-        if os.name == "nt" and os.getenv("LOCALAPPDATA"):
-            return pathlib.Path(os.environ["LOCALAPPDATA"]) / "hermes"
-        return pathlib.Path.home() / ".hermes"
-
-
-_state_dir = _profile_home()
 
 
 # ── helpers ──────────────────────────────────────────────────
@@ -102,30 +84,14 @@ def enabled() -> bool:
     return str(os.environ.get("HERMES_LOCAL_EJECT_NATIVE", "1")).strip().lower() not in ("0", "false", "no", "off")
 
 
-def _state() -> dict | None:
-    try:
-        return json.loads((_state_dir / "runtimes" / "llamacpp" / "server.json").read_text(encoding="utf-8-sig"))
-    except Exception:
-        return None
-
-
-def _router_endpoint() -> tuple[str, str] | None:
-    """(base without /v1, api_key) of the managed router, from the state file it writes."""
-    data = _state() or {}
-    base = str(data.get("base_url") or "").rstrip("/")
-    if base.endswith("/v1"):
-        base = base[: -len("/v1")]
-    return (base, str(data.get("api_key") or "")) if base else None
-
-
 def _router_port() -> int:
-    endpoint = _router_endpoint()
-    if endpoint is not None:
+    supervisor = _hooks().managed_supervisor()
+    if supervisor is not None:
         try:
-            port = urllib.parse.urlsplit(endpoint[0]).port
+            port = urllib.parse.urlsplit(supervisor.base_url).port
             if port:
-                return int(port)
-        except ValueError:
+                return port
+        except (AttributeError, ValueError):
             pass
     try:
         from hermes_cli.config import load_config  # type: ignore
@@ -165,21 +131,9 @@ def _statuses(force: bool = False) -> dict[str, str] | None:
     with _lock:
         if not force and _status_cache[1] is not None and now - _status_cache[0] < STATUS_TTL_S:
             return _status_cache[1]
-    endpoint = _router_endpoint()
-    if endpoint is None:
+    statuses = _hooks().managed_statuses()
+    if statuses is None:
         return None
-    base, key = endpoint
-    request = urllib.request.Request(f"{base}/models", headers={"Authorization": f"Bearer {key}"})
-    try:
-        with urllib.request.urlopen(request, timeout=4) as response:
-            catalog = json.loads(response.read().decode())
-    except Exception:
-        return None
-    statuses = {
-        str(m.get("id") or ""): str((m.get("status") or {}).get("value") or "unknown")
-        for m in catalog.get("data", [])
-        if m.get("id")
-    }
     with _lock:
         _status_cache = (now, statuses)
     return statuses

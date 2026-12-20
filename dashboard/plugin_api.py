@@ -101,121 +101,18 @@ def _supervisor():
 
 
 def _state() -> dict[str, Any] | None:
-    """server.json written by whichever process owns the router."""
+    """Only non-secret metadata. A marker alone never grants process control."""
+    sup = _supervisor()
+    if sup is not None:
+        return {"pid": getattr(getattr(sup, "proc", None), "pid", None)}
     try:
         from hermes_cli.local_runtime.supervisor import state_path
 
-        path = state_path()
-        if not path.exists():
-            return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        if state_path().is_file():
+            return {"unverified": True}
     except Exception:
-        return None
-
-
-def _router_base() -> str:
-    """The router root, without the OpenAI-compatible `/v1` suffix.
-
-    `server.json` publishes `base_url` for chat clients (`http://host:port/v1`);
-    the router's own management routes (`/models/load`, `/models/unload`) live at
-    the root, so appending them to `base_url` as-is 404s.
-    """
-    base = _alive_base()
-    if base:
-        return base
-    state = _state() or {}
-    raw = str(state.get("base_url") or "").rstrip("/")
-    if not raw:
-        raise RuntimeError("local llama.cpp server is not running")
-    return raw[: -len("/v1")] if raw.endswith("/v1") else raw
-
-
-def _candidate_bases() -> list[str]:
-    """Every root URL the router could be on, best guess first.
-
-    `server.json` is written by whichever process owns the router, and a spawn that dies
-    leaves an ephemeral port and `"port": null` behind — the file then points at nothing
-    while a perfectly healthy router answers on `local_runtime.port`. The chip showed
-    "Mount" over an already-loaded model because of exactly that, so probe the configured
-    port too instead of trusting the file alone.
-    """
-    out: list[str] = []
-
-    def add(value: object) -> None:
-        text = str(value or "").strip().rstrip("/")
-        if text.endswith("/v1"):
-            text = text[: -len("/v1")]
-        if text and text not in out:
-            out.append(text)
-
-    add((_state() or {}).get("base_url"))
-    try:
-        from hermes_cli.config import load_config
-
-        section = (load_config() or {}).get("local_runtime") or {}
-        port = section.get("port") or 0
-        if isinstance(port, int) and port > 0:
-            add(f"http://127.0.0.1:{port}")
-        for extra in section.get("detect_ports") or []:
-            add(f"http://127.0.0.1:{extra}")
-    except Exception:
-        logger.debug("local-eject: no local_runtime config", exc_info=True)
-    add("http://127.0.0.1:8080")
-    add("http://127.0.0.1:18434")
-    return out
-
-
-_ALIVE_TTL_S = 4.0
-_alive_lock = threading.Lock()
-_alive_cache: tuple[float, str | None] = (0.0, None)
-
-
-def _alive_base() -> str | None:
-    """First candidate whose `/health` answers, cached for a few seconds."""
-    global _alive_cache
-
-    with _alive_lock:
-        stamp, value = _alive_cache
-        if value and time.time() - stamp < _ALIVE_TTL_S:
-            return value
-        for base in _candidate_bases():
-            try:
-                with urllib.request.urlopen(base + "/health", timeout=3) as response:
-                    if response.status == 200:
-                        if base.rstrip("/") == _STRATA_URL and _strata_live():
-                            continue
-                        _alive_cache = (time.time(), base)
-                        return base
-            except Exception:
-                continue
-        _alive_cache = (time.time(), None)
-        return None
-
-
-def _router_call(path: str, payload: dict | None = None, timeout: float = 60, *, base=None) -> Any:
-    state = _state() or {}
-    url = (base or _router_base()) + path
-    body = None if payload is None else json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(url, data=body, method="POST" if body is not None else "GET")
-    request.add_header("Authorization", f"Bearer {state.get('api_key', '')}")
-    if body is not None:
-        request.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = response.read().decode("utf-8")
-    return json.loads(raw) if raw.strip() else {}
-
-
-def _router_models(base=None, timeout=15) -> dict[str, str]:
-    raw = _router_call("/models", timeout=timeout, base=base)
-    models: dict[str, str] = {}
-    if not isinstance(raw.get("data"), list):
-        raise RuntimeError("Invalid llama.cpp model list")
-    for entry in raw["data"]:
-        status = entry.get("status")
-        value = status.get("value") if isinstance(status, dict) else status
-        if entry.get("id"):
-            models[str(entry["id"])] = str(value or "unknown")
-    return models
+        pass
+    return None
 
 
 def _models() -> dict[str, str] | None:
@@ -920,9 +817,9 @@ def _runtime_enabled() -> bool:
         from hermes_cli.config import load_config
 
         section = (load_config() or {}).get("local_runtime") or {}
-        return bool(section.get("enabled", True))
+        return bool(section.get("enabled"))
     except Exception:
-        return True
+        return False
 
 
 # Shared by all plugin hosts on the machine. The OS releases the lock even
@@ -1048,40 +945,21 @@ def _run_action(kind, body, action):
     return worker()
 
 
-class _HttpRouter:
-    """Keep one endpoint for the command and all postcondition checks."""
-
-    def __init__(self):
-        self.base = _router_base()
-
-    def models(self, timeout_s=15):
-        return _router_models(self.base, timeout_s)
-
-    def load_model(self, model, timeout_s=900):
-        _router_call("/models/load", {"model": model}, timeout_s, base=self.base)
-
-    def reload_presets(self):
-        _router_call("/models?reload=1", timeout=10, base=self.base)
-
-    def unload_model(self, model):
-        _router_call("/models/unload", {"model": model}, 120, base=self.base)
+_UNAVAILABLE = (
+    "Hermes cannot access the llama.cpp supervisor in this process. "
+    "Manage the server from its owning Hermes host."
+)
 
 
 def _client():
-    """Choose one responding router for both the command and its confirmation."""
+    """Hermes owns both the endpoint and authentication for every operation."""
     sup = _supervisor()
     if sup is not None:
         try:
-            models = dict(sup.models(timeout_s=5))
-            if models:
-                return sup, models
+            return sup, dict(sup.models(timeout_s=5))
         except Exception:
-            pass
-    try:
-        http = _HttpRouter()
-        return http, http.models()
-    except Exception:
-        return None, None
+            logger.debug("Managed runtime status unavailable")
+    return None, None
 
 
 _CONFIRM_SECONDS = 30
@@ -1104,23 +982,21 @@ def _confirm(sup, model, loading):
 def _prepare_llama(target):
     sup, models = _client()
     if models is None:
+        if _state() is not None:
+            raise RuntimeError(_UNAVAILABLE)
         if not _runtime_enabled():
             raise RuntimeError("engine_not_running")
         from hermes_cli.config import load_config
         from hermes_cli.local_runtime.bootstrap import ensure_local_runtime
 
-        # ensure_local_runtime starts the server itself. None can also mean
-        # another process won the boot lock, so try the HTTP endpoint again.
-        sup = ensure_local_runtime(load_config(), force=True)
-        global _alive_cache
-        with _alive_lock:
-            _alive_cache = (0.0, None)
+        # Another host may own the runtime. Never fall back to raw HTTP.
+        sup = ensure_local_runtime(load_config())
         if sup is None:
             sup, models = _client()
         else:
             models = sup.models(timeout_s=15)
         if models is None:
-            raise RuntimeError("engine_not_running")
+            raise RuntimeError(_UNAVAILABLE if _state() else "engine_not_running")
     if target not in models:
         raise RuntimeError(f"llama.cpp: {target} is not staged on the router")
     if any(s in ("loading", "unloading") for s in models.values()):
@@ -1166,7 +1042,7 @@ def _eject_llama(wanted):
     global _vram_cache
     sup, models = _client()
     if models is None:
-        raise RuntimeError("engine_not_running")
+        raise RuntimeError(_UNAVAILABLE if _state() else "engine_not_running")
     if wanted is not None and wanted not in models:
         raise RuntimeError(f"llama.cpp: unknown model {wanted}")
     if wanted and models[wanted] not in (*_RESIDENT, "unloaded", "stopped"):
@@ -1271,20 +1147,7 @@ def _stop() -> dict[str, Any]:
             return {"ok": True, "via": "supervisor"}
         except Exception as exc:
             logger.warning("local-eject: shutdown_local_runtime failed: %s", exc)
-    state = _state() or {}
-    pid = state.get("pid")
-    if not pid:
-        return {"ok": False, "error": "no local server pid found"}
-    try:
-        import psutil
-
-        proc = psutil.Process(int(pid))
-        for child in proc.children(recursive=True):
-            child.terminate()
-        proc.terminate()
-        return {"ok": True, "via": "pid", "pid": int(pid)}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+    return {"ok": False, "error": _UNAVAILABLE}
 
 
 # ── lifecycle hooks ──────────────────────────────────────────

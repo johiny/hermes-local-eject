@@ -389,34 +389,31 @@ def save_config(events: dict, poll_seconds: float | None = None) -> dict:
 
 
 # ── residency watcher (fires after_load / after_unload) ──────
-def _router_endpoint() -> tuple[str, str] | None:
-    state = _profile_home() / "runtimes" / "llamacpp" / "server.json"
+def managed_supervisor():
+    """Only use the runtime client provided by this host."""
     try:
-        data = json.loads(state.read_text(encoding="utf-8-sig"))
+        from hermes_cli.local_runtime.bootstrap import get_supervisor
+
+        return get_supervisor()
     except Exception:
         return None
-    base = str(data.get("base_url") or "").rstrip("/")
-    if base.endswith("/v1"):
-        base = base[: -len("/v1")]
-    return (base, str(data.get("api_key") or "")) if base else None
+
+
+def managed_statuses():
+    sup = managed_supervisor()
+    if sup is None:
+        return None
+    try:
+        return dict(sup.models(timeout_s=4))
+    except Exception:
+        return None
 
 
 def _resident_models() -> set[str] | None:
-    endpoint = _router_endpoint()
-    if endpoint is None:
+    statuses = managed_statuses()
+    if statuses is None:
         return None
-    base, key = endpoint
-    request = urllib.request.Request(f"{base}/models", headers={"Authorization": f"Bearer {key}"})
-    try:
-        with urllib.request.urlopen(request, timeout=4) as response:
-            catalog = json.loads(response.read().decode())
-    except Exception:
-        return None
-    return {
-        m["id"]
-        for m in catalog.get("data", [])
-        if str((m.get("status") or {}).get("value") or "") in ("loaded", "ready")
-    }
+    return {name for name, status in statuses.items() if status in ("loaded", "ready")}
 
 
 def _watch() -> None:
