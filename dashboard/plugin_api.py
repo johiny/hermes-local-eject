@@ -1231,3 +1231,44 @@ def hooks_run(body: dict | None = None) -> dict[str, Any]:
         return {"ok": False, "error": f"event must be one of {list(module.EVENTS)}"}
     results = module.run(event, model)
     return {"ok": True, "event": event, "results": results, "count": len(results)}
+
+
+# ── Strata output ─────────────────────────────────────────────
+# Strata writes its own server log per profile. We read the tail; prefer the profile
+# Local Eject owns (strata-owner.json), else the most recently modified server log.
+
+def _strata_state_root() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA", "")) / "Strata" / "runtime"
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "strata" / "runtime"
+
+
+@router.get("/strata/log")
+def strata_log(limit: int = 200) -> dict[str, Any]:
+    limit = max(1, min(int(limit or 200), 500))
+    root = _strata_state_root()
+    candidates: list[Path] = []
+    if _owner_file.exists():
+        try:
+            profile = json.loads(_owner_file.read_text("utf-8")).get("profile")
+        except (OSError, ValueError):
+            profile = None
+        if profile and (p := root / f"{profile}.server.log").is_file():
+            candidates.append(p)
+    try:
+        candidates += sorted((p for p in root.glob("*.server.log") if p.is_file()),
+                             key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        pass
+    if not candidates:
+        return {"ok": True, "path": None, "lines": []}
+    path = candidates[0]
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 65536))
+            chunk = fh.read()
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:200], "path": str(path), "lines": []}
+    return {"ok": True, "path": str(path), "modified": path.stat().st_mtime,
+            "lines": chunk.splitlines()[-limit:]}
