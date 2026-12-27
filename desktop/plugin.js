@@ -23,6 +23,8 @@ import {
   Input,
   KEYBINDS_AREA,
   PALETTE_AREA,
+  ROUTES_AREA,
+  SIDEBAR_NAV_AREA,
   SegmentedControl,
   STATUSBAR_AREAS,
   Tip,
@@ -91,6 +93,9 @@ const MESSAGES = {
     'refresh.staged': 'preset',
     'refresh.unstaged': 'no preset',
     'refresh.empty': 'No local models found',
+    'page.title': 'Local runtime',
+    'strataLog.title': 'Strata output',
+    'strataLog.empty': 'No Strata server log found yet',
     'model.unstaged': 'on disk · no preset',
     'menu.empty': 'No model staged to mount',
     'gc.label': 'Clean VRAM',
@@ -1637,6 +1642,156 @@ function DeletePreset({ ctx, row, t, disabled }) {
 
 
 
+// Model list rows shared by the settings page and the plugin page.
+function foundRows(data) {
+  const scan = data?.scan || {}
+
+  return [
+    ...(data?.strata || []).map(row => ({ ...row, runtime: 'strata' })),
+    ...(scan.entries || []).filter(row => row.exists !== false || row.staged).map(row => ({
+      ...row, status: data?.models?.[row.id], staged: row.staged || RESIDENT.has(data?.models?.[row.id])
+    }))
+  ]
+}
+
+function ModelRow({ ctx, t, data, row, busy, mountLabel }) {
+  return jsxs('div', {
+    className: 'flex flex-wrap items-center gap-1.5',
+    children: [
+      jsxs('span', {
+        className: 'flex min-w-0 flex-1 flex-col',
+        children: [
+          jsx('span', { className: 'truncate text-[0.6875rem]', children: row.name || shortName(row.id) }),
+          jsx('span', {
+            className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
+            children: row.runtime === 'strata' ? 'Strata' : ['llama.cpp', modelMeta(row.id), row.size_mb && gb(row.size_mb)].filter(Boolean).join(' · ')
+          })
+        ]
+      }),
+      row.runtime === 'strata' ? jsx('button', {
+        type: 'button',
+        className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
+        title: row.missing?.join(', ') || row.id,
+        disabled: (!row.exists && row.status !== 'loaded') || row.status === 'loading' ||
+          !!busy ||
+          (row.status !== 'loaded' && currentModels(data).length > 1),
+        onClick: () => row.status === 'loaded'
+          ? void ejectModel(ctx, row)
+          : void mountModel(ctx, row.id, 'strata', data),
+        children: row.status === 'loaded' ? t(busy?.kind === 'unloading' && busy.model === row.id ? 'chip.unloading' : 'chip.eject')
+          : !row.exists ? t('strata.missing')
+          : row.status === 'loading' || busy?.model === row.id ? t('chip.loading')
+          : mountLabel
+      }) : row.exists === false && !RESIDENT.has(row.status) ? jsx('span', { children: t('preset.missing'), className: 'text-xs' }) : row.staged ? jsx('button', {
+        type: 'button',
+        className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
+        title: row.id,
+        disabled: !!busy || ['loading', 'unloading'].includes(row.status) || (!RESIDENT.has(row.status) && currentModels(data).length > 1),
+        onClick: () => RESIDENT.has(row.status)
+          ? void ejectModel(ctx, null, row.id)
+          : void mountModel(ctx, row.id, 'llamacpp', data),
+        children: busy?.model === row.id ? t(`chip.${busy.kind}`)
+          : RESIDENT.has(row.status) ? t('chip.eject') : mountLabel
+      }) : jsx('span', {
+        className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
+        children: `${row.size_mb ? gb(row.size_mb) : '—'} · ${
+          row.staged ? t('refresh.staged') : t('refresh.unstaged')
+        }`
+      }),
+      row.revision && row.id !== '*' ? jsx(DeletePreset, {
+        ctx, row, t, disabled: !!busy || !!data?.resident?.length ||
+          Object.values(data?.models || {}).some(status => ['loading', 'unloading'].includes(status))
+      }) : null
+    ]
+  })
+}
+
+// Tail of Strata's own per-profile server log, read by the backend (/strata/log).
+function StrataLogSection({ ctx, t }) {
+  const { data, refetch } = useQuery({
+    queryFn: () => ctx.rest('/strata/log'),
+    queryKey: [PLUGIN_ID, 'strata-log'],
+    placeholderData: previous => previous,
+    refetchInterval: 15_000,
+    retry: false
+  })
+
+  return jsxs('div', {
+    className: 'flex flex-col gap-2 border-t border-(--border) pt-4',
+    children: [
+      jsxs('div', {
+        className: 'flex items-center justify-between gap-3',
+        children: [
+          jsx('div', { className: 'text-[0.8125rem] font-medium', children: t('strataLog.title') }),
+          jsx('button', {
+            className: 'w-fit shrink-0 rounded-md border border-(--border) px-2.5 py-1 text-[0.6875rem] text-(--ui-text-secondary) transition-colors hover:border-(--ui-text-quaternary) hover:text-(--ui-text-primary)',
+            onClick: () => void refetch(),
+            type: 'button',
+            children: t('refresh.label')
+          })
+        ]
+      }),
+      jsx('span', {
+        className: 'max-w-md truncate text-[0.625rem] text-(--ui-text-quaternary)',
+        children: data?.path || t('strataLog.empty')
+      }),
+      data?.error
+        ? jsx('span', { className: 'text-[0.625rem] text-(--ui-text-tertiary)', children: data.error })
+        : data?.lines?.length
+          ? jsx('pre', {
+              className: 'max-h-64 w-full max-w-md overflow-auto rounded-md border border-(--border) px-3 py-2 font-mono text-[0.625rem] leading-relaxed whitespace-pre-wrap',
+              children: data.lines.join('\n')
+            })
+          : null
+    ]
+  })
+}
+
+// Plugin page: live mount/eject controls plus the Strata output, sharing the chip's state cache.
+function LocalRuntimePage({ ctx }) {
+  const pluginT = usePluginI18n(PLUGIN_ID)
+  const t = makeT(pluginT)
+
+  const { data } = useQuery({
+    queryFn: () => ctx.rest('/state', { timeoutMs: 30000 }),
+    queryKey: STATE_KEY,
+    placeholderData: previous => previous,
+    refetchInterval: 8_000,
+    retry: false,
+    staleTime: 4000
+  })
+
+  const request = useValue($busy)
+  const busy = request || data?.operation
+  const mountLabel = currentModels(data).length ? t('chip.switch') : t('chip.mount')
+  const loaded = currentModels(data)
+  const found = foundRows(data)
+
+  return jsxs('div', {
+    className: 'flex flex-col gap-4',
+    children: [
+      jsxs('div', {
+        className: 'flex flex-wrap items-center gap-3 text-[0.6875rem] text-(--ui-text-tertiary)',
+        children: [
+          jsx('span', { children: `llama.cpp · ${data?.server ? t('palette.stopDetail.up') : t('palette.stopDetail.down')}` }),
+          data?.vram ? jsx('span', { children: `VRAM ${gb(data.vram.used_mb)} / ${gb(data.vram.total_mb)} GB` }) : null,
+          loaded.length ? jsx('span', { children: loaded.map(m => `${m.runtime} · ${shortName(m.model_id)}`).join(' · ') }) : null,
+          jsx('button', {
+            className: 'w-fit shrink-0 rounded-md border border-(--border) px-2.5 py-1 text-[0.6875rem] text-(--ui-text-secondary) transition-colors hover:border-(--ui-text-quaternary) hover:text-(--ui-text-primary)',
+            onClick: () => void refreshModels(ctx),
+            type: 'button',
+            children: t('refresh.label')
+          })
+        ]
+      }),
+      found.length
+        ? jsxs('div', { className: 'flex flex-col gap-1.5', children: found.map((row, index) => jsxs(ModelRow, { ctx, t, data, row, busy, mountLabel }, `page-${row.id}-${index}`)) })
+        : jsx('span', { className: 'text-[0.6875rem] text-(--ui-text-quaternary)', children: t('refresh.empty') }),
+      jsx(StrataLogSection, { ctx, t })
+    ]
+  })
+}
+
 function PluginSettings({ ctx }) {
   const pluginT = usePluginI18n(PLUGIN_ID)
   const t = makeT(pluginT)
@@ -1657,12 +1812,7 @@ function PluginSettings({ ctx }) {
   const request = useValue($busy)
   const busy = request || data?.operation
   const mountLabel = currentModels(data).length ? t('chip.switch') : t('chip.mount')
-  const found = [
-    ...(data?.strata || []).map(row => ({ ...row, runtime: 'strata' })),
-    ...(scan.entries || []).filter(row => row.exists !== false || row.staged).map(row => ({
-      ...row, status: data.models?.[row.id], staged: row.staged || RESIDENT.has(data.models?.[row.id])
-    }))
-  ]
+  const found = foundRows(data)
 
   const options = LANGUAGE_OPTIONS.map(option =>
     option.id === 'auto' ? { ...option, label: t('settings.auto') } : option
@@ -1766,59 +1916,7 @@ function PluginSettings({ ctx }) {
                 })
               : found.length
                 ? found.map((row, index) =>
-                  jsxs(
-                    'div',
-                    {
-                      className: 'flex flex-wrap items-center gap-1.5',
-                      children: [
-                        jsxs('span', {
-                          className: 'flex min-w-0 flex-1 flex-col',
-                          children: [
-                            jsx('span', { className: 'truncate text-[0.6875rem]', children: row.name || shortName(row.id) }),
-                            jsx('span', {
-                              className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                              children: row.runtime === 'strata' ? 'Strata' : ['llama.cpp', modelMeta(row.id), row.size_mb && gb(row.size_mb)].filter(Boolean).join(' · ')
-                            })
-                          ]
-                        }),
-                        row.runtime === 'strata' ? jsx('button', {
-                          type: 'button',
-                          className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
-                          title: row.missing?.join(', ') || row.id,
-                          disabled: (!row.exists && row.status !== 'loaded') || row.status === 'loading' ||
-                            !!busy ||
-                            (row.status !== 'loaded' && currentModels(data).length > 1),
-                          onClick: () => row.status === 'loaded'
-                            ? void ejectModel(ctx, row)
-                            : void mountModel(ctx, row.id, 'strata', data),
-                          children: row.status === 'loaded' ? t(busy?.kind === 'unloading' && busy.model === row.id ? 'chip.unloading' : 'chip.eject')
-                            : !row.exists ? t('strata.missing')
-                            : row.status === 'loading' || busy?.model === row.id ? t('chip.loading')
-                            : mountLabel
-                        }) : row.exists === false && !RESIDENT.has(row.status) ? jsx('span', { children: t('preset.missing'), className: 'text-xs' }) : row.staged ? jsx('button', {
-                          type: 'button',
-                          className: 'shrink-0 rounded-md border border-(--border) px-2 py-1 text-xs disabled:opacity-60',
-                          title: row.id,
-                          disabled: !!busy || ['loading', 'unloading'].includes(row.status) || (!RESIDENT.has(row.status) && currentModels(data).length > 1),
-                          onClick: () => RESIDENT.has(row.status)
-                            ? void ejectModel(ctx, null, row.id)
-                            : void mountModel(ctx, row.id, 'llamacpp', data),
-                          children: busy?.model === row.id ? t(`chip.${busy.kind}`)
-                            : RESIDENT.has(row.status) ? t('chip.eject') : mountLabel
-                        }) : jsx('span', {
-                          className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
-                          children: `${row.size_mb ? gb(row.size_mb) : '—'} · ${
-                            row.staged ? t('refresh.staged') : t('refresh.unstaged')
-                          }`
-                        }),
-                        row.revision && row.id !== '*' ? jsx(DeletePreset, {
-                          ctx, row, t, disabled: !!busy || !!data.resident?.length ||
-                            Object.values(data.models || {}).some(status => ['loading', 'unloading'].includes(status))
-                        }) : null
-                      ]
-                    },
-                    `model-${row.id}-${index}`
-                  )
+                  jsxs(ModelRow, { ctx, t, data, row, busy, mountLabel }, `model-${row.id}-${index}`)
                 )
               : jsx('span', {
                   className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
@@ -1879,6 +1977,13 @@ export default {
       render: () => jsx(EjectChip, { ctx })
     })
 
+    ctx.register({
+      id: 'page',
+      area: ROUTES_AREA,
+      data: { path: '/local-eject' },
+      render: () => jsx(LocalRuntimePage, { ctx })
+    })
+
     // Palette + keybind labels are static once registered, so re-publish them
     // whenever the language changes (our pick or the app's locale).
     let disposeStatic = null
@@ -1888,6 +1993,11 @@ export default {
 
       disposeStatic?.()
       disposeStatic = ctx.registerMany([
+        {
+          area: SIDEBAR_NAV_AREA,
+          data: { codicon: 'zap', label: t('page.title'), path: '/local-eject' },
+          id: 'nav'
+        },
         {
           area: PALETTE_AREA,
           data: {
