@@ -282,8 +282,46 @@ def _cli_env(*, strata=False):
     return {key: os.environ[key] for key in names if key in os.environ}
 
 
+def _vram_amd() -> dict[str, int] | None:
+    """GPU memory used/total for AMD cards: kernel sysfs counters, falling back to amdgpu_top JSON.
+
+    sysfs is preferred (no subprocess, no performance-counter read); amdgpu_top reads the GRBM
+    counters, which can briefly wake the card from power saving. Both report GPU 0, matching the
+    nvidia-smi reading.
+    """
+    for used_path in sorted(Path("/sys/class/drm").glob("card*/device/mem_info_vram_used")):
+        try:
+            total_path = used_path.with_name("mem_info_vram_total")
+            used = int(used_path.read_text().strip())
+            total = int(total_path.read_text().strip())
+            if total > 0:
+                return {"used_mb": used // 1048576, "total_mb": total // 1048576}
+        except (OSError, ValueError):
+            continue
+    exe = shutil.which("amdgpu_top")
+    if exe:
+        try:
+            out = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                [exe, "-d", "-J"], env=_cli_env(), stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if out.returncode == 0 and out.stdout.strip():
+                for entry in json.loads(out.stdout):
+                    vram = entry.get("VRAM") or {}
+                    total = (vram.get("Total VRAM") or {}).get("value")
+                    used = (vram.get("Total VRAM Usage") or {}).get("value")
+                    if total:
+                        return {"used_mb": int(used or 0), "total_mb": int(total)}
+        except Exception:
+            logger.debug("local-eject: amdgpu_top probe failed", exc_info=True)
+    return None
+
+
 def _vram() -> dict[str, int] | None:
-    """GPU memory used/total via nvidia-smi (cached: the chip polls this)."""
+    """GPU memory used/total via nvidia-smi, falling back to AMD sysfs/amdgpu_top (cached: the chip polls this)."""
     global _vram_cache
     now = time.monotonic()
     with _vram_lock:
@@ -307,6 +345,8 @@ def _vram() -> dict[str, int] | None:
                 result = {"used_mb": int(float(used)), "total_mb": int(float(total))}
         except Exception:
             logger.debug("local-eject: nvidia-smi probe failed", exc_info=True)
+    if result is None:
+        result = _vram_amd()
     with _vram_lock:
         _vram_cache = (now, result)
     return result
