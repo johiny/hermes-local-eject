@@ -13,6 +13,7 @@
 
 import {
   atom,
+  ConfirmDialog,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -94,17 +95,26 @@ const MESSAGES = {
     'model.unstaged': 'on disk · no preset',
     'menu.empty': 'No model staged to mount',
     'gc.label': 'Clean VRAM',
-    'gc.deep': 'Deep Clean',
-    'gc.zombies': 'Clean Zombies',
-    'gc.cleanHint': 'Unload llama.cpp and Strata models',
-    'gc.deepHint': 'Unload models and stop registered helpers',
-    'gc.zombiesHint': 'Stop verified orphan helpers only',
+    'gc.llama': 'Unload llama.cpp models',
+    'gc.strata': 'Unload Strata models',
+    'gc.helpers': 'Stop registered helpers',
+    'gc.orphans': 'Stop verified orphan helpers',
+    'gc.comfy': 'Unload ComfyUI models',
+    'gc.free_memory': 'Also clear the ComfyUI execution cache',
+    'gc.queue': 'ComfyUI waits for an empty queue. Busy queues are skipped.',
+    'gc.posts': 'Local POST requests',
+    'gc.add': 'Add endpoint',
+    'gc.remove': 'Remove',
+    'gc.save': 'Save cleanup settings',
+    'gc.saved': 'Saved',
+    'gc.run': 'Run saved cleanup actions',
+    'gc.invalid': 'Invalid JSON object',
+    'gc.enabled': 'Enabled',
+    'gc.discard': 'Discard edits',
     'gc.preview': 'Checking targets…',
     'gc.confirm': 'Confirm cleanup',
     'gc.back': 'Back',
     'gc.upgrade': 'Reload the Hermes gateway to enable safe cleanup.',
-    'gc.hint': 'Unload llama.cpp and Strata models. Deep Clean · Unload models and stop registered helpers. Clean Zombies · Stop verified orphan helpers only.',
-    'palette.gcDetail': 'Unload llama.cpp and Strata models',
     'palette.gc': 'Clean VRAM',
     'toast.gcTitle': 'VRAM cleaning',
     'toast.gcNone': 'Nothing to clean',
@@ -120,6 +130,13 @@ const MESSAGES = {
     'keybind.category': 'Local runtime',
     'keybind.eject': 'Eject local model',
     'settings.title': 'Local Eject',
+    'port.label': 'Strata port',
+    'port.save': 'Save port',
+    'port.hint': 'Use the same port in your chat provider. The next launch updates the Hermes profile in Strata.',
+    'port.invalid': 'Enter a port from 1 to 65535.',
+    'port.active': 'Eject the model and stop Strata before changing the port.',
+    'port.saved': 'Port saved',
+    'port.failed': 'Could not save the port',
     'settings.language': 'Language',
     'settings.languageHint':
       'Ships English, Spanish, Japanese and Chinese. "Auto" follows the app language.',
@@ -202,17 +219,26 @@ const MESSAGES = {
     'model.unstaged': 'en disco · sin preset',
     'menu.empty': 'No hay modelo para montar',
     'gc.label': 'Limpiar VRAM',
-    'gc.deep': 'Limpieza profunda',
-    'gc.zombies': 'Limpiar huérfanos',
-    'gc.cleanHint': 'Descarga los modelos de llama.cpp y Strata',
-    'gc.deepHint': 'Descarga modelos y detiene auxiliares registrados',
-    'gc.zombiesHint': 'Detiene solo auxiliares huérfanos verificados',
+    'gc.llama': 'Descargar modelos de llama.cpp',
+    'gc.strata': 'Descargar modelos de Strata',
+    'gc.helpers': 'Detener auxiliares registrados activos',
+    'gc.orphans': 'Detener auxiliares huérfanos verificados',
+    'gc.comfy': 'Descargar modelos de ComfyUI',
+    'gc.free_memory': 'Vaciar también la caché de ejecución de ComfyUI',
+    'gc.queue': 'Se omite ComfyUI si hay trabajos en curso o en cola.',
+    'gc.posts': 'Peticiones POST locales',
+    'gc.add': 'Añadir endpoint',
+    'gc.remove': 'Eliminar',
+    'gc.save': 'Guardar limpieza',
+    'gc.saved': 'Guardado',
+    'gc.run': 'Ejecutar las acciones de limpieza guardadas',
+    'gc.invalid': 'Objeto JSON no válido',
+    'gc.enabled': 'Activado',
+    'gc.discard': 'Descartar cambios',
     'gc.preview': 'Comprobando procesos…',
     'gc.confirm': 'Confirmar limpieza',
     'gc.back': 'Volver',
     'gc.upgrade': 'Reinicia el gateway de Hermes para activar la limpieza segura.',
-    'gc.hint': 'Descarga los modelos de llama.cpp y Strata. Limpieza profunda · Descarga modelos y detiene auxiliares registrados. Limpiar huérfanos · Detiene solo auxiliares huérfanos verificados.',
-    'palette.gcDetail': 'Descarga los modelos de llama.cpp y Strata',
     'palette.gc': 'Limpiar VRAM',
     'toast.gcTitle': 'Limpieza de VRAM',
     'toast.gcNone': 'No había nada que limpiar',
@@ -228,6 +254,13 @@ const MESSAGES = {
     'keybind.category': 'Runtime local',
     'keybind.eject': 'Expulsar modelo local',
     'settings.title': 'Local Eject',
+    'port.label': 'Puerto de Strata',
+    'port.save': 'Guardar puerto',
+    'port.hint': 'Usa el mismo puerto en tu proveedor de chat. El próximo inicio actualizará el perfil de Hermes en Strata.',
+    'port.invalid': 'Introduce un puerto del 1 al 65535.',
+    'port.active': 'Expulsa el modelo y detén Strata antes de cambiar el puerto.',
+    'port.saved': 'Puerto guardado',
+    'port.failed': 'No se pudo guardar el puerto',
     'settings.language': 'Idioma',
     'settings.languageHint':
       'Incluye inglés, español, japonés y chino. «Auto» sigue el idioma de la app.',
@@ -310,17 +343,26 @@ const MESSAGES = {
     'model.unstaged': 'ディスク上・プリセット無し',
     'menu.empty': '読み込めるモデルがありません',
     'gc.label': 'VRAM を掃除',
-    'gc.deep': '詳細クリーニング',
-    'gc.zombies': '孤立プロセスを整理',
-    'gc.cleanHint': 'llama.cpp と Strata のモデルを解放',
-    'gc.deepHint': 'モデルを解放し登録済みの補助プロセスを停止',
-    'gc.zombiesHint': '孤立が確認された補助プロセスのみ停止',
+    'gc.llama': 'llama.cpp モデルを解放',
+    'gc.strata': 'Strata モデルを解放',
+    'gc.helpers': '登録済みの補助プロセスを停止',
+    'gc.orphans': '孤立した補助プロセスを停止',
+    'gc.comfy': 'ComfyUI モデルを解放',
+    'gc.free_memory': 'ComfyUI の実行キャッシュも消去',
+    'gc.queue': '処理中または待機中のジョブがある場合はスキップします。',
+    'gc.posts': 'ローカル POST',
+    'gc.add': '追加',
+    'gc.remove': '削除',
+    'gc.save': '設定を保存',
+    'gc.saved': '保存しました',
+    'gc.run': '保存した設定で実行',
+    'gc.invalid': 'JSON が無効です',
+    'gc.enabled': '有効',
+    'gc.discard': '変更を破棄',
     'gc.preview': '確認中…',
     'gc.confirm': '実行',
     'gc.back': '戻る',
     'gc.upgrade': 'Hermes ゲートウェイを再起動してください。',
-    'gc.hint': 'llama.cpp と Strata のモデルを解放. 詳細クリーニング · モデルを解放し登録済みの補助プロセスを停止. 孤立プロセスを整理 · 孤立が確認された補助プロセスのみ停止.',
-    'palette.gcDetail': 'llama.cpp と Strata のモデルを解放',
     'palette.gc': 'VRAM を掃除',
     'toast.gcTitle': 'VRAM 掃除',
     'toast.gcNone': '掃除するものはありません',
@@ -336,6 +378,13 @@ const MESSAGES = {
     'keybind.category': 'ローカルランタイム',
     'keybind.eject': 'ローカルモデルを排出',
     'settings.title': 'Local Eject',
+    'port.label': 'Strata のポート',
+    'port.save': 'ポートを保存',
+    'port.hint': 'チャットの接続先にも同じポートを設定してください。次回起動時に Strata の Hermes プロファイルが更新されます。',
+    'port.invalid': '1～65535 のポートを入力してください。',
+    'port.active': '変更前にモデルを排出し Strata を停止してください。',
+    'port.saved': 'ポートを保存しました',
+    'port.failed': '保存できませんでした',
     'settings.language': '言語',
     'settings.languageHint':
       '英語・スペイン語・日本語・中国語に対応。「自動」はアプリの言語に従います。',
@@ -417,17 +466,26 @@ const MESSAGES = {
     'model.unstaged': '磁盘上 · 无预设',
     'menu.empty': '没有可加载的模型',
     'gc.label': '清理显存',
-    'gc.deep': '深度清理',
-    'gc.zombies': '清理孤立进程',
-    'gc.cleanHint': '卸载 llama.cpp 和 Strata 模型',
-    'gc.deepHint': '卸载模型并停止已注册的辅助进程',
-    'gc.zombiesHint': '只停止已确认的孤立辅助进程',
+    'gc.llama': '卸载 llama.cpp 模型',
+    'gc.strata': '卸载 Strata 模型',
+    'gc.helpers': '停止已注册的辅助进程',
+    'gc.orphans': '停止已验证的孤立辅助进程',
+    'gc.comfy': '卸载 ComfyUI 模型',
+    'gc.free_memory': '同时清空 ComfyUI 执行缓存',
+    'gc.queue': '有运行中或排队的任务时跳过 ComfyUI。',
+    'gc.posts': '本地 POST 请求',
+    'gc.add': '添加端点',
+    'gc.remove': '移除',
+    'gc.save': '保存清理设置',
+    'gc.saved': '已保存',
+    'gc.run': '按已保存的设置清理',
+    'gc.invalid': 'JSON 对象无效',
+    'gc.enabled': '启用',
+    'gc.discard': '放弃更改',
     'gc.preview': '正在检查…',
     'gc.confirm': '确认清理',
     'gc.back': '返回',
     'gc.upgrade': '请重启 Hermes 网关以启用安全清理。',
-    'gc.hint': '卸载 llama.cpp 和 Strata 模型. 深度清理 · 卸载模型并停止已注册的辅助进程. 清理孤立进程 · 只停止已确认的孤立辅助进程.',
-    'palette.gcDetail': '卸载 llama.cpp 和 Strata 模型',
     'palette.gc': '清理显存',
     'toast.gcTitle': '显存清理',
     'toast.gcNone': '没有需要清理的内容',
@@ -443,6 +501,13 @@ const MESSAGES = {
     'keybind.category': '本地运行时',
     'keybind.eject': '弹出本地模型',
     'settings.title': 'Local Eject',
+    'port.label': 'Strata 端口',
+    'port.save': '保存端口',
+    'port.hint': '聊天服务需使用相同端口。下次启动时会更新 Strata 中的 Hermes 配置。',
+    'port.invalid': '请输入 1 到 65535 之间的端口。',
+    'port.active': '更改端口前请卸载模型并停止 Strata。',
+    'port.saved': '端口已保存',
+    'port.failed': '端口保存失败',
     'settings.language': '语言',
     'settings.languageHint': '内置英语、西班牙语、日语和中文。“自动”跟随应用语言。',
     'settings.auto': '自动',
@@ -676,16 +741,28 @@ function cleanupNames(result, preview) {
   return [
     ...(models || []).map(name => 'llama.cpp · ' + name),
     ...(strata || []).map(name => 'Strata · ' + name),
+    ...((preview ? result.endpoints : result.accepted) || []).map(url => 'POST ' + url),
     ...(helpers || []).map(row => row.role + ' (PID ' + row.pid + ')')
   ]
 }
 
-async function cleanVram(ctx, mode = 'clean', plan) {
+const $cleanupConfirm = atom(null)
+async function cleanVram(ctx, scope = 'chip', plan) {
+  const mode = 'configured'
   const t = makeT(ctx.i18n.t)
   try {
     // Never send an execution request to a legacy /gc that kills by command line.
     const state = queryClient.getQueryData(STATE_KEY) || await ctx.rest('/state', { timeoutMs: 30000 })
     if (!state.gc_modes?.includes(mode)) throw new Error(t('gc.upgrade'))
+    if (!plan) {
+      const preview = await ctx.rest('/gc', { method: 'POST', body: { mode, dry_run: true }, timeoutMs: 30000 })
+      if (!preview?.plan || preview.mode !== mode) throw new Error(preview?.error || t('gc.upgrade'))
+      if (preview.confirm) {
+        $cleanupConfirm.set({ ctx, scope, preview })
+        return
+      }
+      plan = preview.plan
+    }
     const res = await modelAction(ctx, '/gc', { dry_run: false, mode, plan }, 'cleaning')
     const names = cleanupNames(res, false)
     const lines = names.map(name => '✓ ' + name)
@@ -707,62 +784,109 @@ async function cleanVram(ctx, mode = 'clean', plan) {
   }
 }
 
-function CleanupControls({ ctx, t, menu = false }) {
-  const [preview, setPreview] = useState(null)
-  const [waiting, setWaiting] = useState(false)
+function CleanupDialog({ scope }) {
+  const item = useValue($cleanupConfirm)
+  if (!item || item.scope !== scope) return null
+  const { ctx, preview } = item
+  const t = makeT(ctx.i18n.t)
+  return jsx(ConfirmDialog, {
+    open: true, title: t('gc.label'),
+    description: [...cleanupNames(preview, true), preview.error].filter(Boolean).join(' · '),
+    confirmLabel: t('gc.confirm'), cancelLabel: t('gc.back'), dismissOnConfirm: true,
+    onClose: () => $cleanupConfirm.set(null),
+    onConfirm: () => {
+      $cleanupConfirm.set(null)
+      return cleanVram(ctx, scope, preview.plan)
+    }
+  })
+}
+
+const GC_KEY = [PLUGIN_ID, 'cleanup-config']
+const gcButton = 'w-fit rounded-md border border-(--border) px-2.5 py-1 text-xs hover:bg-(--ui-control-active-background) disabled:opacity-50'
+function CleanupControls({ ctx, t, menu = false, disabled = false }) {
   const busy = useValue($busy)
   const previous = useValue($lastCleanup)
-  const labels = { clean: t('gc.label'), deep: t('gc.deep'), zombies: t('gc.zombies') }
-  const check = async mode => {
-    setWaiting(true)
-    try {
-      const plan = await ctx.rest('/gc', { method: 'POST', body: { mode, dry_run: true }, timeoutMs: 30000 })
-      if (plan?.mode !== mode || !plan.plan) throw new Error(plan?.error || t('gc.upgrade'))
-      if (!plan.ok) throw new Error(plan.error)
-      setPreview(plan)
-    } catch (err) {
-      host.notifyError(err)
-    } finally {
-      setWaiting(false)
-    }
+  const props = {
+    disabled: disabled || !!busy, title: t('gc.run'),
+    className: 'flex items-center gap-2 px-2.5 py-1.5 text-xs hover:bg-(--ui-control-active-background) disabled:opacity-50',
+    children: [jsx(icons.Trash2, { className: 'size-3.5' }, 'icon'), t('gc.label')]
   }
-  const button = (key, text, run, keep = false, hint = '') => {
-    const props = {
-      disabled: waiting || !!busy, title: hint || text,
-      className: 'flex w-full items-center gap-2 rounded-none px-2.5 py-1.5 text-xs text-(--ui-text-secondary) hover:bg-(--ui-control-active-background) disabled:opacity-50',
-      children: [
-        jsx(icons.Trash2, { 'aria-hidden': true, className: 'size-3.5 shrink-0' }, 'icon'),
-        jsx('span', { children: text }, 'text')
-      ]
-    }
-    return menu ? jsx(DropdownMenuItem, { ...props, onSelect: event => {
-      if (keep) event.preventDefault()
-      run()
-    } }, key) : jsx('button', { ...props, type: 'button', onClick: run }, key)
-  }
-  const names = preview ? cleanupNames(preview, true) : []
-  const details = preview ? [labels[preview.mode], ...(names.length ? names : [t('toast.gcNone')])]
-    : !menu ? previous : null
-  return jsxs('div', {
-    className: 'min-w-0 py-0.5',
-    children: [
-      ...(!preview ? Object.keys(labels).map(mode => button(mode,
-        labels[mode] + (mode === 'clean' ? '' : '…'),
-        () => mode === 'clean' ? void cleanVram(ctx) : void check(mode),
-        mode !== 'clean', t('gc.' + mode + 'Hint'))) : []),
-      waiting ? jsx('div', { className: 'px-2 py-1 text-xs', children: t('gc.preview') }) : null,
-      details ? jsx('div', {
-        role: 'status', className: 'dt-portal-scrollbar px-2.5 py-2 text-xs text-(--ui-text-secondary)',
-        style: { maxHeight: '20vh', overflowY: 'auto', overflowWrap: 'anywhere' },
-        children: details.map((line, i) => jsx('div', { children: line }, i))
-      }) : null,
-      preview && names.length > 0 ? button('apply', t('gc.confirm'), () => {
-        setPreview(null)
-        void cleanVram(ctx, preview.mode, preview.plan)
-      }) : null,
-      preview ? button('back', t('gc.back'), () => setPreview(null), true) : null
-    ]
+  if (menu) return jsx(DropdownMenuItem, { ...props, onSelect: () => void cleanVram(ctx) })
+  return jsxs('div', { children: [
+    jsx('button', { ...props, type: 'button', onClick: () => void cleanVram(ctx, 'settings') }),
+    previous && jsx('div', { role: 'status', className: 'text-xs break-all', children: previous.join(' · ') }),
+    jsx(CleanupDialog, { scope: 'settings' })
+  ] })
+}
+
+function CleanupSettings({ ctx, t }) {
+  const { data, isError } = useQuery({
+    queryKey: GC_KEY, queryFn: () => ctx.rest('/gc/config'), retry: false, staleTime: 5000
   })
+  const [draft, edit] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [note, setNote] = useState('')
+  if (!data?.config) return jsx('p', { children: t(isError ? 'gc.upgrade' : 'gc.preview') })
+  const cfg = draft || { ...data.config, endpoints: data.config.endpoints.map(row => ({
+    ...row, body: JSON.stringify(row.body)
+  })) }
+  const patch = change => { edit({ ...cfg, ...change }); setNote('') }
+  const update = (index, change) => patch({ endpoints: cfg.endpoints.map((r,i) => i === index ? { ...r, ...change } : r) })
+  const toggle = (key, value = cfg[key], change = next => patch({ [key]: next })) =>
+    jsxs('label', { className: 'flex items-center gap-2 text-xs cursor-pointer', children: [
+      jsx('input', { type: 'checkbox', checked: value, onChange: e => change(e.target.checked) }), t('gc.' + key)
+    ] }, key)
+  const save = async () => {
+    setSaving(true)
+    try {
+      const endpoints = cfg.endpoints.map(row => {
+        let body
+        try { body = JSON.parse(row.body) } catch { throw new Error(t('gc.invalid')) }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(t('gc.invalid'))
+        return { ...row, body }
+      })
+      const res = await ctx.rest('/gc/config', { method: 'POST', body: { ...cfg, endpoints } })
+      if (!res?.ok) throw new Error(res?.error || t('gc.upgrade'))
+      await queryClient.invalidateQueries({ queryKey: GC_KEY })
+      edit(null)
+      setNote(t('gc.saved'))
+    } catch (err) {
+      setNote(String(err.message || err))
+    } finally { setSaving(false) }
+  }
+  const button = (key, onClick, disabled = false) => jsx('button', {
+    type: 'button', className: gcButton, disabled, onClick, children: t('gc.' + key)
+  })
+  const hint = key => jsx('p', { className: 'text-[0.6875rem] text-(--ui-text-tertiary)', children: t('gc.' + key) })
+  return jsxs('section', { className: 'flex max-w-md flex-col gap-2 border-t border-(--border) pt-4', children: [
+    jsx('h3', { className: 'text-sm font-medium', children: t('gc.label') }),
+    jsxs('fieldset', { disabled: saving, className: 'flex min-w-0 flex-col gap-2', children: [
+      ...['llama','strata','helpers','orphans','comfy'].map(key => toggle(key)),
+      cfg.comfy && jsxs('div', { className: 'ml-5 flex flex-col gap-2', children: [
+        jsx(Input, { 'aria-label': 'ComfyUI POST URL', value: cfg.comfy_url, onChange: e => patch({ comfy_url: e.target.value }) }),
+        toggle('free_memory'), hint('queue')
+      ] }),
+      jsx('h4', { className: 'mt-2 text-xs font-medium', children: t('gc.posts') }),
+      hint('hint'),
+      ...cfg.endpoints.map((row,i) => jsxs('div', { className: 'flex flex-col gap-2 rounded-md border border-(--border) p-2', children: [
+        jsxs('div', { className: 'flex items-center justify-between', children: [
+          toggle('enabled', row.enabled, enabled => update(i, {enabled})),
+          button('remove', () => patch({ endpoints: cfg.endpoints.filter((_,j) => j !== i) }))
+        ] }),
+        jsx(Input, { 'aria-label': 'POST URL ' + (i+1), placeholder: 'http://127.0.0.1:1234/unload', value: row.url,
+          onChange: e => update(i, { url: e.target.value }) }),
+        jsx('textarea', { 'aria-label': 'JSON ' + (i+1), className: 'w-full rounded border border-(--border) bg-transparent p-2 font-mono text-xs',
+          rows: 3, value: row.body, onChange: e => update(i, { body: e.target.value }) })
+      ] }, i)),
+      button('add', () => patch({ endpoints: [...cfg.endpoints, { enabled: true, url: '', body: '{}' }] }), cfg.endpoints.length >= 10),
+      jsxs('div', { className: 'flex gap-2', children: [
+        button('save', save, !draft || saving),
+        draft && button('discard', () => { edit(null); setNote('') })
+      ] })
+    ] }),
+    note && jsx('span', { role: 'status', className: 'text-xs', children: note }),
+    jsx(CleanupControls, { ctx, t, disabled: !!draft || saving })
+  ] })
 }
 
 
@@ -1172,7 +1296,7 @@ function EjectChip({ ctx }) {
     ]
   })
 
-  if (!split) return picker
+  if (!split) return jsxs('span', { children: [picker, jsx(CleanupDialog, { scope: 'chip' })] })
 
   // Keep the button outside the menu trigger. Capture the displayed ID so a
   // refresh between render and click cannot turn a single eject into eject-all.
@@ -1194,7 +1318,7 @@ function EjectChip({ ctx }) {
     role: 'group',
     'aria-label': model,
     className: 'inline-flex h-full min-w-0 items-center',
-    children: ov.ejectSide === 'right' ? [picker, divider, eject] : [eject, divider, picker]
+    children: [...(ov.ejectSide === 'right' ? [picker, divider, eject] : [eject, divider, picker]), jsx(CleanupDialog, { scope: 'chip' })]
   })
 }
 
@@ -1637,6 +1761,57 @@ function DeletePreset({ ctx, row, t, disabled }) {
 
 
 
+function StrataPort({ ctx, t, port, busy }) {
+  const [draft, edit] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [note, setNote] = useState('')
+  const value = draft ?? String(port ?? '')
+  const valid = /^[0-9]{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535
+  const disabled = !!busy || saving || !valid || Number(value) === port
+  const save = async () => {
+    if (disabled) return
+    setSaving(true)
+    setNote('')
+    try {
+      const res = await ctx.rest('/strata/port', { method: 'POST', body: { port: Number(value) } })
+      if (!res?.ok) {
+        setNote(({ busy: 'operation.busy', invalid: 'port.invalid', active: 'port.active' })[res?.error] || 'port.failed')
+        return
+      }
+      await queryClient.invalidateQueries({ queryKey: STATE_KEY })
+      edit(null)
+      setNote('port.saved')
+    } catch {
+      setNote('port.failed')
+    } finally {
+      setSaving(false)
+    }
+  }
+  return jsxs('div', {
+    className: 'flex max-w-md flex-col gap-1.5',
+    children: [
+      jsx('label', { htmlFor: 'local-eject-strata-port', className: 'text-[0.8125rem] font-medium', children: t('port.label') }),
+      jsxs('div', { className: 'flex items-center gap-2', children: [
+        jsx(Input, {
+          id: 'local-eject-strata-port', className: 'w-28', inputMode: 'numeric', value, disabled: saving,
+          'aria-invalid': !valid,
+          onChange: event => { edit(event.target.value); setNote('') },
+          onKeyDown: event => {
+            if (event.key === 'Enter') { event.preventDefault(); void save() }
+          }
+        }),
+        jsx('button', {
+          type: 'button', disabled, onClick: save,
+          className: 'rounded-md border border-(--border) px-2.5 py-1 text-[0.75rem] disabled:opacity-50',
+          children: t(saving ? 'hooks.saving' : 'port.save')
+        })
+      ] }),
+      jsx('p', { className: 'text-[0.6875rem] leading-relaxed text-(--ui-text-tertiary)', children: t('port.hint') }),
+      jsx('span', { role: 'status', className: 'text-[0.75rem]', children: !valid ? t('port.invalid') : note && t(note) })
+    ]
+  })
+}
+
 function PluginSettings({ ctx }) {
   const pluginT = usePluginI18n(PLUGIN_ID)
   const t = makeT(pluginT)
@@ -1676,6 +1851,10 @@ function PluginSettings({ ctx }) {
   return jsxs('div', {
     className: 'flex flex-col gap-5',
     children: [
+      data && ('strata_port' in data
+        ? jsx(StrataPort, { ctx, t, busy, port: data.strata_port })
+        : jsx('p', { children: t('refresh.stale') })),
+      jsx(CleanupSettings, { ctx, t }),
       jsxs('div', {
         className: 'flex flex-col gap-1.5',
         children: [
@@ -1834,17 +2013,7 @@ function PluginSettings({ ctx }) {
           })
         ]
       }),
-      jsx(HooksSection, { ctx, t }),
-      jsxs('div', {
-        className: 'flex flex-col gap-2 border-t border-(--border) pt-4',
-        children: [
-          jsx('p', {
-            className: 'max-w-md text-[0.6875rem] leading-relaxed text-(--ui-text-tertiary)',
-            children: t('gc.hint')
-          }),
-          jsx(CleanupControls, { ctx, t })
-        ]
-      })
+      jsx(HooksSection, { ctx, t })
     ]
   })
 }
@@ -1946,7 +2115,7 @@ export default {
         {
           area: PALETTE_AREA,
           data: {
-            detail: () => makeT(ctx.i18n.t)('palette.gcDetail'),
+            detail: () => makeT(ctx.i18n.t)('gc.run'),
             detailVariant: 'state',
             id: `${PLUGIN_ID}.gc`,
             keywords: ['gc', 'clean', 'vram', 'limpiar', 'ゾンビ', '清理'],

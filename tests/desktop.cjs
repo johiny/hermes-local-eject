@@ -25,6 +25,46 @@ function nodes(x) {
   return Array.isArray(x)?x.flatMap(nodes):x && typeof x==='object'?[x,...nodes(x.children)]:[x]
 }
 async function test() {
+  const cleanupMenu=nodes(env.CleanupControls({ctx:{}, t:x=>x, menu:true}))
+  assert.equal(cleanupMenu.filter(n=>n?.type==='DropdownMenuItem').length,1)
+  assert(cleanupMenu.includes('gc.label'))
+  data.gc_modes=['configured']
+  const requestsGC=[]
+  const gcCtx={i18n:{},rest:async(url,opts)=>{
+    requestsGC.push([url,opts.body])
+    return {mode:'configured',ok:true,plan:'checked',confirm:true,endpoints:['http://127.0.0.1:8188/free']}
+  }}
+  await env.cleanVram(gcCtx)
+  assert.equal(requestsGC.length,1)
+  const dialog=env.CleanupDialog({scope:'chip'})
+  assert.match(dialog.description,/8188/)
+  dialog.onClose()
+  assert.equal(env.CleanupDialog({scope:'chip'}),null)
+  const initialQuery=env.useQuery
+  env.useQuery=()=>({data:{config:{llama:true,strata:true,comfy:true,helpers:false,orphans:false,free_memory:true,endpoints:[]}}})
+  const config=nodes(env.CleanupSettings({ctx:{},t:x=>x}))
+  assert(config.includes('gc.comfy') && config.includes('gc.add') && config.includes('gc.queue'))
+  env.useQuery=initialQuery
+  data.strata_port = 8090
+  const portSettings = nodes(env.PluginSettings({ctx:{}})).find(n=>n?.type===env.StrataPort)
+  assert.equal(portSettings.port,8090)
+  let draft=null, saved
+  const original=env.useState
+  env.useState=v=>v===null?[draft,x=>{draft=x}]:original(v)
+  const portNodes=()=>nodes(env.StrataPort({...portSettings,ctx:{rest:async(url,opts)=>{
+    assert.equal(url,'/strata/port')
+    assert.equal(opts.method,'POST')
+    saved=opts.body.port
+    return {ok:true}
+  }}}))
+  const input=portNodes().find(n=>n?.id==='local-eject-strata-port')
+  assert.equal(input.value,'8090')
+  input.onChange({target:{value:'65536'}})
+  assert(portNodes().find(n=>n?.type==='button').disabled)
+  input.onChange({target:{value:'8091'}})
+  await portNodes().find(n=>n?.type==='button').onClick()
+  assert.equal(saved,8091)
+  env.useState=original
   let finish
   const ctx={i18n:{},rest:async (url,opts)=>{
     if (url==='/mount') {

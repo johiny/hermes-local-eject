@@ -316,13 +316,49 @@ def _vram() -> dict[str, int] | None:
 # Strata serves its own model from :8080 and keeps no entry in server.json, so the
 # router helpers above never see it. Override the address with LOCAL_EJECT_STRATA_URL.
 
-_STRATA_URL = (os.environ.get("LOCAL_EJECT_STRATA_URL") or "http://127.0.0.1:8080").rstrip("/")
+def _strata_port():
+    try:
+        port = json.loads((_job_dir() / "strata-port.json").read_text("utf-8"))
+        if type(port) is int and 1 <= port <= 65535:
+            return port
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _strata_url():
+    port = _strata_port()
+    if port:
+        return f"http://127.0.0.1:{port}"
+    return (os.environ.get("LOCAL_EJECT_STRATA_URL") or "http://127.0.0.1:8080").rstrip("/")
+
+
+@router.post("/strata/port")
+def save_strata_port(body: dict):
+    import tempfile
+    port = body.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        return {"ok": False, "error": "invalid"}
+    lock = _claim()
+    if lock is None:
+        return {"ok": False, "error": "busy"}
+    with lock:
+        if _strata_live():
+            return {"ok": False, "error": "active"}
+        folder = _job_dir()
+        with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as out:
+            json.dump(port, out)
+        try:
+            os.replace(out.name, folder / "strata-port.json")
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+    return {"ok": True, "port": port}
 
 
 def _strata_call(path: str, payload: dict | None = None, timeout: float = 8) -> Any:
     body = None if payload is None else json.dumps(payload).encode()
     request = urllib.request.Request(
-        f"{_STRATA_URL}{path}",
+        f"{_strata_url()}{path}",
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST" if body is not None else "GET",
@@ -334,7 +370,7 @@ def _strata_call(path: str, payload: dict | None = None, timeout: float = 8) -> 
 
 def strata_status():
     """Metrics are optional. A failed probe cannot confirm an unload."""
-    info = dict(url=_STRATA_URL, reachable=False, loaded=[], busy=False)
+    info = dict(url=_strata_url(), reachable=False, loaded=[], busy=False)
     try:
         rows = _strata_call("/v1/models", timeout=4)["data"]
         owned = [m for m in rows if m.get("owned_by") == "strata"]
@@ -448,9 +484,15 @@ def _plan_strata(model):
     args = ["--profile", profile]
     plan = _strata_cli("runtime", "start", *args, "--plan")["plan"]["launch"]
     opts = plan["effective"]
+    port = _strata_port()
+    if (port and plan["source_config"] == config and opts["host"] in ("localhost", "127.0.0.1")
+            and int(opts["port"]) != port):
+        _strata_cli("profile", "set", profile, f"port={port}")
+        plan = _strata_cli("runtime", "start", *args, "--plan")["plan"]["launch"]
+        opts = plan["effective"]
     if (plan["source_config"] != config or opts["host"] not in ("localhost", "127.0.0.1")
-            or _STRATA_URL != f"http://{opts['host']}:{opts['port']}"):
-        raise ValueError("Strata · revisa el perfil y LOCAL_EJECT_STRATA_URL")
+            or _strata_url() not in (f"http://localhost:{opts['port']}", f"http://127.0.0.1:{opts['port']}")):
+        raise ValueError("Strata · revisa el perfil y el puerto en Local Eject")
     return args
 
 
@@ -518,7 +560,7 @@ def _strata_action(body, eject=False, *, plan=None, require_stop=False):
 # Only auxiliaries explicitly registered by their launcher are eligible.
 # Never infer ownership from a process name, model flag, port or a missing parent.
 _AUX_PREFIX = "local-eject:aux:"
-_GC_MODES = ("clean", "deep", "zombies")
+_GC_MODES = ("configured", "clean", "deep", "zombies")
 _GC_GRACE_S = max(0, float(os.environ.get("LOCAL_EJECT_GC_GRACE_S", "120")))
 
 
@@ -616,6 +658,104 @@ def _fresh_vram():
     return (_vram() or {}).get("used_mb")
 
 
+_GC_DEFAULT = dict(llama=True, strata=True, helpers=False, orphans=False, comfy=False,
+                   comfy_url="http://127.0.0.1:8188/free", free_memory=True, endpoints=[])
+
+
+def _endpoint(url):
+    import re
+    from urllib.parse import urlsplit
+    if not isinstance(url, str) or not re.fullmatch(
+            r"http://(?:127\.0\.0\.1|localhost):[0-9]{1,5}/[a-zA-Z0-9_./~-]+", url):
+        raise ValueError("Use http://127.0.0.1:PORT/path or http://localhost:PORT/path")
+    parsed = urlsplit(url)
+    if not parsed.port or ".." in parsed.path.split("/"):
+        raise ValueError("Invalid port or path")
+    return parsed.port, parsed.path
+
+
+def _validate_gc(cfg):
+    if not isinstance(cfg, dict) or set(cfg) != set(_GC_DEFAULT):
+        raise ValueError("Invalid cleanup settings")
+    for key, default in _GC_DEFAULT.items():
+        if type(cfg[key]) is not type(default):
+            raise ValueError(f"Invalid {key}")
+    _endpoint(cfg["comfy_url"])
+    if len(cfg["endpoints"]) > 10:
+        raise ValueError("Maximum 10 endpoints")
+    seen = {_endpoint(cfg["comfy_url"])} if cfg["comfy"] else set()
+    for row in cfg["endpoints"]:
+        if (not isinstance(row, dict) or set(row) != {"enabled", "url", "body"}
+                or type(row["enabled"]) is not bool or not isinstance(row["body"], dict)
+                or len(json.dumps(row["body"], allow_nan=False)) > 16384):
+            raise ValueError("Each POST needs a JSON object (max 16 KiB)")
+        key = _endpoint(row["url"])
+        if row["enabled"]:
+            if key in seen:
+                raise ValueError("Duplicate endpoint")
+            seen.add(key)
+    return cfg
+
+
+def _gc_settings():
+    try:
+        return _validate_gc(json.loads((_job_dir() / "cleanup.json").read_text("utf-8")))
+    except FileNotFoundError:
+        return {**_GC_DEFAULT, "endpoints": []}
+
+
+@router.get("/gc/config")
+def gc_config():
+    return {"ok": True, "config": _gc_settings()}
+
+
+@router.post("/gc/config")
+def gc_save(body: dict):
+    import tempfile
+    try:
+        cfg = _validate_gc(body)
+        lock = _claim()
+        if lock is None:
+            return {"ok": False, "error": "Local Eject busy"}
+        with lock:
+            folder = _job_dir()
+            with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as out:
+                json.dump(cfg, out)
+            try:
+                os.replace(out.name, folder / "cleanup.json")
+            finally:
+                Path(out.name).unlink(missing_ok=True)
+        return {"ok": True, "config": cfg}
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _local_request(port, path, payload=None):
+    # No proxy, DNS resolution of user input, redirects, credentials or shell commands.
+    from http.client import HTTPConnection
+    conn = HTTPConnection("127.0.0.1", port, timeout=8)
+    try:
+        if payload is None:
+            conn.request("GET", path)
+        else:
+            conn.request("POST", path, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        if not 200 <= response.status < 300:
+            raise RuntimeError(f"HTTP {response.status}")
+        if payload is None:
+            return json.loads(response.read(16384))
+    finally:
+        conn.close()
+
+
+def _cleanup_posts(cfg):
+    posts = []
+    if cfg["comfy"]:
+        posts.append((cfg["comfy_url"], {"unload_models": True, "free_memory": cfg["free_memory"]}, True))
+    posts.extend((r["url"], r["body"], False) for r in cfg["endpoints"] if r["enabled"])
+    return posts
+
+
 def _gc_execute(mode, dry_run, expected=None):
     import hashlib
 
@@ -624,24 +764,35 @@ def _gc_execute(mode, dry_run, expected=None):
     result = dict(ok=True, mode=mode, dry_run=dry_run, ejected=[], stopped=[], killed=[],
                   failed=failed, vram_before_mb=before, vram_after_mb=before)
     try:
-        helpers = _aux_plan(mode)
+        cfg = _gc_settings() if mode == "configured" else None
+        posts = _cleanup_posts(cfg) if cfg else []
+        if cfg:
+            helpers = [dict(row, mode=kind) for key, kind in (("helpers", "deep"), ("orphans", "zombies"))
+                       if cfg[key] for row in _aux_plan(kind)]
+        else:
+            helpers = _aux_plan(mode)
     except Exception as exc:
-        return {**result, "ok": False, "error": f"Cannot verify auxiliary registry: {exc}"}
+        return {**result, "ok": False, "error": f"Cannot verify cleanup settings or auxiliary registry: {exc}"}
     models = {}
     strata = {}
-    if mode != "zombies":
+    if (cfg["llama"] if cfg else mode != "zombies"):
         client, catalog = _client()
         models = catalog or {}
-        strata = strata_status()
         if catalog is None and _state():
             failed["llama.cpp"] = "Cannot verify router status"
+    if (cfg["strata"] if cfg else mode != "zombies"):
+        strata = strata_status()
         if strata.get("error"):
             failed["Strata"] = strata["error"]
-        if any(s in ("loading", "unloading") for s in models.values()) or strata.get("busy"):
-            return {**result, "ok": False, "error": "Model transition in progress"}
+    if any(s in ("loading", "unloading") for s in models.values()) or strata.get("busy"):
+        return {**result, "ok": False, "error": "Model transition in progress"}
 
     resident = sorted(m for m, status in models.items() if status in _RESIDENT)
     targets = dict(mode=mode, llama=resident, strata=sorted(strata.get("loaded", [])), helpers=helpers)
+    if cfg:
+        targets["config"] = cfg
+        result.update(endpoints=[url for url, _, _ in posts], accepted=[],
+                      confirm=bool(helpers or any(not comfy for _, _, comfy in posts)))
     fingerprint = hashlib.sha256(json.dumps(targets, sort_keys=True).encode()).hexdigest()
     result.update(plan=fingerprint, would_eject=resident, auxiliaries=helpers, strata=strata)
     if expected is not None and expected != fingerprint:
@@ -660,11 +811,23 @@ def _gc_execute(mode, dry_run, expected=None):
                 failed["llama.cpp · " + model] = str(exc)[:200]
         for row in helpers:
             try:
-                _stop_aux(row, mode)
-                result["killed" if mode == "zombies" else "stopped"].append(row)
+                kind = row.get("mode", mode)
+                _stop_aux(row, kind)
+                result["killed" if kind == "zombies" else "stopped"].append(row)
             except Exception as exc:
                 failed[f"{row['role']} ({row['pid']})"] = str(exc)[:200]
-        if helpers or resident or targets["strata"]:
+        for url, payload, comfy in posts:
+            try:
+                port, path = _endpoint(url)
+                if comfy or path.rstrip("/").endswith("/free"):
+                    queue = _local_request(port, path.rstrip("/").rsplit("/", 1)[0] + "/prompt")
+                    if queue["exec_info"]["queue_remaining"] != 0:
+                        raise RuntimeError("ComfyUI · queue busy")
+                _local_request(port, path, payload)
+                result["accepted"].append(url)
+            except Exception as exc:
+                failed[url] = str(exc)[:160]
+        if helpers or resident or targets["strata"] or posts:
             time.sleep(1)
             result["vram_after_mb"] = _fresh_vram()
     if failed:
@@ -788,6 +951,11 @@ def discover_route(body: dict | None = None) -> dict[str, Any]:
 def state() -> dict[str, Any]:
     scan = discover()
     result = _router_state(scan)
+    from urllib.parse import urlsplit
+    try:
+        result["strata_port"] = urlsplit(_strata_url()).port or 80
+    except ValueError:
+        result["strata_port"] = None
     live = _strata_live()
     catalog = {m["id"]: m for m in scan["strata"]}
     for mid in live:

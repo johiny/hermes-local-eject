@@ -26,6 +26,10 @@ You'll need a local model and a runtime. Use the llama.cpp runtime built into He
 
 **Where did my model go?** Hit the refresh icon to rescan. A GGUF marked **no preset** is on disk but still needs a llama.cpp preset. A Strata entry marked **Missing files** needs its missing components back. Run `strata models list --json` to see what Strata knows about it.
 
+### Changing the Strata port
+
+Eject the model and stop any externally started Strata server first. Open Settings → Plugins → Local Eject, enter a port from 1 to 65535 and click **Save port**. Local Eject immediately uses `127.0.0.1` on that port across Hermes profiles. On the next launch it updates the selected `hermes-*` Strata profile and verifies the launch plan. Set the same port in your chat provider if needed. The plugin leaves provider settings unchanged.
+
 ### What happens when you switch?
 
 Local Eject checks the destination, unloads the current model, then loads your pick. If the new model fails to load, you'll need to mount the old one again. If several models are already loaded, the menu lets you choose which ones to eject first.
@@ -45,13 +49,11 @@ Upgrading from the old standalone UI? Back up your installation first. If Deskto
 
 ## Still short on VRAM?
 
-| Action | What it does |
-| --- | --- |
-| **Clean VRAM** | Unloads models on llama.cpp and the configured Strata server. |
-| **Deep Clean** | Also stops registered helpers whose launcher is still running, such as a vision or audio helper. |
-| **Clean Zombies** | Stops only registered helpers whose launcher has died. Leaves model servers alone. |
+**Clean VRAM** runs the selections saved in **Settings → Plugins → Local Eject → Clean VRAM**. By default it unloads llama.cpp and Strata models. Choose either runtime, registered active helpers, verified orphans, ComfyUI or additional local POST requests independently. The menu and command palette use the same settings. A confirmation lists the targets when helpers or custom requests are involved. Changed targets invalidate the preview.
 
-Deep Clean and Clean Zombies show you the names and process IDs first. If the list changes before you confirm, you'll need to review it again. Check Settings for the results and any errors. The memory reading is for GPU 0 and includes other apps using that GPU.
+ComfyUI checks `GET /prompt` and skips busy queues. It posts `{"unload_models":true,"free_memory":true}` to `http://127.0.0.1:8188/free` by default when enabled. Turn off cache clearing for model unloading alone. A successful POST means the server accepted the request. GPU 0 measurements include other applications and may precede asynchronous cleanup.
+
+Add up to ten local HTTP POST URLs with a port, path and JSON object. Only localhost and 127.0.0.1 are supported. Requests go directly to loopback without redirects. Use trusted cleanup endpoints only. Do not enter secrets. The settings are stored in plain text in `local-eject/cleanup.json` under the shared Hermes root. Failures are reported per target.
 
 ### Just want to tidy up the list?
 
@@ -166,7 +168,7 @@ After a successful llama.cpp mount, the picker uses the focused session's `confi
 | `HERMES_NO_LOCAL_RUNTIME_BOOT=1` | Disables background startup and recovery even if recovery was enabled. Explicit Mount still works for an enabled runtime. |
 | `HERMES_NO_LOCAL_RUNTIME_PRELOAD=1` | reserved (no preload code ships today) |
 | `HERMES_LOCAL_EJECT_NATIVE=0` | disables the `pre_api_request` leg only: hooks fire from the chip's Mount, never from a native/CLI/cron load |
-| `LOCAL_EJECT_STRATA_URL` | address of a Strata server to free in the same pass (default `http://127.0.0.1:8080`) |
+| `LOCAL_EJECT_STRATA_URL` | Initial Strata address (default `http://127.0.0.1:8080`). A saved port in Settings → Plugins → Local Eject takes precedence. |
 
 </details>
 
@@ -182,7 +184,8 @@ All routes below use the prefix `/api/plugins/local-eject`.
 | `POST /mount` | Load a specific model. |
 | `POST /switch` | Unload the current model and load the selected one. |
 | `POST /eject` | Unload a model. |
-| `POST /gc` | Preview or run cleanup using `clean`, `deep` or `zombies`. |
+| `GET /gc/config`, `POST /gc/config` | Read or replace the saved cleanup selections. |
+| `POST /gc` | Preview and apply `configured` with its plan. Legacy CLI modes remain available. |
 | `POST /presets/delete` | Remove a llama.cpp preset using its exact `model_id`, current scan `revision` and `confirm: true`. |
 
 ### Tracking operations

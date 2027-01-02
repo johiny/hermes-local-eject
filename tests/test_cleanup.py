@@ -96,3 +96,85 @@ class Cleanup(unittest.TestCase):
         self.api._strata_call.side_effect = [response("loading")]
         self.assertFalse(self.api._gc_execute("clean", False)["ok"])
         self.api._unload.assert_not_called()
+
+    def configured(self, **changes):
+        cfg = {**self.api._GC_DEFAULT, "llama": False, "strata": False, **changes}
+        self.start(patch.object(self.api, "_gc_settings", return_value=cfg))
+        return cfg
+
+    def test_saved_selections(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root, patch.object(self.api, "_job_dir", return_value=Path(root)):
+            cfg = self.api.gc_config()["config"]
+            self.assertTrue(cfg["llama"] and cfg["strata"])
+            self.assertFalse(cfg["comfy"])
+            cfg.update(llama=False, comfy=True)
+            self.assertTrue(self.api.gc_save(cfg)["ok"])
+            self.assertEqual(self.api.gc_config()["config"], cfg)
+            for url in ["file:///x", "http://example.com:80/foo", "http://localhost:0/free",
+                        "http://localhost:8090@host/test", "http://127.0.0.1:8188/x?y"]:
+                self.assertFalse(self.api.gc_save({**cfg, "comfy_url": url})["ok"])
+            self.assertEqual(self.api.gc_config()["config"], cfg)
+
+    def test_gc_preview_and_queue(self):
+        cfg = self.configured(comfy=True)
+        with patch.object(self.api, "_local_request", return_value={"exec_info":{"queue_remaining": 1}}) as http:
+            plan = self.api.gc(mode="configured")
+            http.assert_not_called()
+            result = self.api._gc_execute("configured", False, plan["plan"])
+            self.assertFalse(result["ok"])
+            http.assert_called_once_with(8188, "/prompt")
+            self.api._client.assert_not_called()
+            self.api._strata_call.assert_not_called()
+            cfg["free_memory"] = False
+            self.assertFalse(self.api._gc_execute("configured", False, plan["plan"])["ok"])
+            http.assert_called_once()
+
+    def test_local_http(self):
+        import json
+        import threading
+        from http.server import HTTPServer, BaseHTTPRequestHandler
+        seen = []
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"exec_info":{"queue_remaining":0}}')
+            def do_POST(self):
+                seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(302 if self.path == "/redirect" else 200)
+                self.send_header("Location", "/ignored")
+                self.end_headers()
+        with HTTPServer(("127.0.0.1", 0), Handler) as srv:
+            url = "http://127.0.0.1:" + str(srv.server_port)
+            self.configured(comfy=True, comfy_url=url+"/free", endpoints=[
+                dict(enabled=True, url=url+"/redirect", body={}),
+                dict(enabled=False, url=url+"/disabled", body={}),
+                dict(enabled=True, url=url+"/custom", body={"value": 3})])
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                plan = self.api.gc(mode="configured")
+                self.assertTrue(plan["confirm"])
+                self.assertEqual(seen, [])
+                result = self.api._gc_execute("configured", False, plan["plan"])
+                self.assertEqual(result["accepted"], [url+"/free", url+"/custom"])
+                self.assertIn("HTTP 302", result["error"])
+                self.assertEqual(seen, ["/prompt", ("/free", {"unload_models":True,"free_memory":True}),
+                                        ("/redirect", {}), ("/custom", {"value":3})])
+            finally:
+                srv.shutdown()
+                thread.join()
+
+    def test_configured_helpers(self):
+        self.configured(helpers=True, orphans=True)
+        plan = self.api.gc(mode="configured")
+        self.assertTrue(plan["confirm"])
+        self.assertEqual(len(plan["auxiliaries"]), 1)
+        self.dead.return_value = True
+        self.assertFalse(self.api._gc_execute("configured", False, plan["plan"])["ok"])
+        self.proc.terminate.assert_not_called()
